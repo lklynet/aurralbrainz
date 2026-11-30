@@ -143,7 +143,7 @@ The first publish writes millions of files, so allow it explicitly:
 ALLOW_BULK=1 sh $REPO/deploy/daily.sh
 ```
 
-Then install the timer so it runs every day at 05:00. The unit runs `/opt/aurral-data/deploy/daily.sh`, so edit `ExecStart` if you cloned somewhere else.
+Then install the timer so it runs every day at 05:00. Before each run, the unit fast-forwards the checkout to `origin/main` (continuing on the current copy if the pull fails). Edit `ExecStartPre` and `ExecStart` if you cloned somewhere else.
 
 ```sh
 cp $REPO/deploy/aurral-data-daily.* /etc/systemd/system/
@@ -159,6 +159,7 @@ In Aurral, open Settings, search for **Metadata**, and enter your hostname in **
 R2 charges $4.50 per million files written. D1 charges $1.00 per million rows written past the 50 million a month the Workers Paid plan includes. A normal night writes tens of thousands of files and costs nothing. A format change, a lost state file, or the monthly refresh can touch millions, so the build guards against it:
 
 - **Upload limit.** `artists`, `albums` and `genres` each count the files that changed before uploading any. Past `UPLOAD_LIMIT` (default 100,000) the step uploads nothing, sends an alert with the count and the price, and exits with code 3. To publish anyway, run `ALLOW_BULK=1 sh deploy/daily.sh`. `DRY_RUN=1` builds without uploading, logs how many files differ from what's published, and writes samples and content hashes to `WORK`.
+- **Search sync limit.** `search_sync.py sync` holds the same way past `SEARCH_LIMIT` (default 100,000) changed rows in a table, sends an alert, and exits with code 3. To send them, run `ALLOW_BULK=1 sh deploy/daily.sh`. `DRY_RUN=1` logs the counts without writing to D1.
 - **ID lookup limit.** `ids.py sync` holds the same way past `IDS_LIMIT` (default 200,000) changed rows, and does nothing until `ids.py seed` has sent the first copy. `seed` sends everything that differs, so run it early in a billing month.
 - **State.** `published.db`, `search-state.db` and `ids.duckdb` in `WORK` record what Cloudflare already has. Lose them and the next run sends everything again. Each good run copies them to `$DATA_DIR/state-backup/`. To restore, stop the timer and copy them back into `WORK`.
 - **Crashes.** The unit restarts a failed run up to three times, five minutes apart. Every step picks up where it stopped. A held upload does not restart.

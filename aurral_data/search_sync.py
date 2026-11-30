@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from build import HELD_EXIT, send_gotify
 from search_index import (
     ALBUMS_SCHEMA,
     ARTISTS_SCHEMA,
@@ -25,6 +26,8 @@ from search_index import (
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
 work = Path(os.environ.get("WORK", root / "work"))
 STATE_DB = Path(os.environ.get("SEARCH_STATE_DB", work / "search-state.db"))
+SEARCH_LIMIT = int(os.environ.get("SEARCH_LIMIT", "100000"))
+ROW_PRICE_PER_MILLION = 1.00
 SEED_CHUNK_ROWS = int(os.environ.get("D1_SEED_CHUNK_ROWS", "150000"))
 FTS_CHUNK_ROWS = int(os.environ.get("D1_FTS_CHUNK_ROWS", "250000"))
 ROWS_PER_INSERT = 40
@@ -503,59 +506,73 @@ def iter_duckdb_rows(con, kind: str):
                 )
 
 
-def sync(kind: str) -> None:
+def sync(kind: str, bulk: bool = False, dry_run: bool = False) -> None:
     state = open_state()
-    existing = {
-        entity_id: (rowid, digest)
-        for entity_id, rowid, digest in state.execute(f"SELECT id, rowid, hash FROM {kind}").fetchall()
-    }
-    next_rowid = (state.execute(f"SELECT coalesce(max(rowid), 0) FROM {kind}").fetchone()[0]) + 1
-    con = connect_duckdb()
+    try:
+        existing = {
+            entity_id: (rowid, digest)
+            for entity_id, rowid, digest in state.execute(f"SELECT id, rowid, hash FROM {kind}").fetchall()
+        }
+        next_rowid = (state.execute(f"SELECT coalesce(max(rowid), 0) FROM {kind}").fetchone()[0]) + 1
+        con = connect_duckdb()
+        try:
+            upserts: list[tuple] = []
+            state_updates: list[tuple[str, int, str]] = []
+            for row in iter_duckdb_rows(con, kind):
+                entity_id = row[0]
+                prev = existing.pop(entity_id, None)
+                digest = row_hash(row)
+                if prev is not None and prev[1] == digest:
+                    continue
+                if prev is not None:
+                    rowid = prev[0]
+                else:
+                    rowid = next_rowid
+                    next_rowid += 1
+                upserts.append((rowid, *row))
+                state_updates.append((entity_id, rowid, digest))
+        finally:
+            con.close()
 
-    upserts: list[tuple] = []
-    state_updates: list[tuple[str, int, str]] = []
-    for row in iter_duckdb_rows(con, kind):
-        entity_id = row[0]
-        prev = existing.pop(entity_id, None)
-        digest = row_hash(row)
-        if prev is not None and prev[1] == digest:
-            continue
-        if prev is not None:
-            rowid = prev[0]
-        else:
-            rowid = next_rowid
-            next_rowid += 1
-        upserts.append((rowid, *row))
-        state_updates.append((entity_id, rowid, digest))
-    con.close()
+        deleted = list(existing.keys())
+        changed = len(upserts) + len(deleted)
+        log(f"sync/{kind}: {len(upserts)} upserts, {len(deleted)} deletes")
+        if dry_run or not changed:
+            return
+        if not bulk and changed > SEARCH_LIMIT:
+            cost = changed * ROW_PRICE_PER_MILLION / 1_000_000
+            message = (
+                f"sync/{kind}: {changed} rows changed ({len(upserts)} upserts, {len(deleted)} deletes), "
+                f"over the limit of {SEARCH_LIMIT}. Nothing was sent. "
+                f"Past the monthly D1 allowance they cost at least ${cost:.2f}. "
+                f"To publish, run daily.sh with ALLOW_BULK=1."
+            )
+            log(message)
+            send_gotify("AurralBrainz search sync held", message)
+            raise SystemExit(HELD_EXIT)
 
-    deleted = list(existing.keys())
-    log(f"sync/{kind}: {len(upserts)} upserts, {len(deleted)} deletes")
-    if not upserts and not deleted:
+        client = d1_client(kind)
+        reindex_only_changed_text(client, kind)
+        for start in range(0, len(upserts), 25_000):
+            chunk = upserts[start : start + 25_000]
+            sql_text = format_upsert_chunk(kind, chunk)
+            import_again(client, sql_text, f"{kind}-sync-{start}.sql")
+            state.executemany(
+                f"INSERT OR REPLACE INTO {kind} VALUES (?, ?, ?)",
+                state_updates[start : start + 25_000],
+            )
+            state.commit()
+
+        for start in range(0, len(deleted), 5_000):
+            chunk = deleted[start : start + 5_000]
+            sql_text = "\n".join(f"DELETE FROM {kind} WHERE id = {sql_literal(eid)};" for eid in chunk) + "\n"
+            import_again(client, sql_text, f"{kind}-delete-{start}.sql")
+            state.executemany(f"DELETE FROM {kind} WHERE id = ?", [(eid,) for eid in chunk])
+            state.commit()
+
+        log(f"sync/{kind}: done")
+    finally:
         state.close()
-        return
-
-    client = d1_client(kind)
-    reindex_only_changed_text(client, kind)
-    for start in range(0, len(upserts), 25_000):
-        chunk = upserts[start : start + 25_000]
-        sql_text = format_upsert_chunk(kind, chunk)
-        import_again(client, sql_text, f"{kind}-sync-{start}.sql")
-        state.executemany(
-            f"INSERT OR REPLACE INTO {kind} VALUES (?, ?, ?)",
-            state_updates[start : start + 25_000],
-        )
-        state.commit()
-
-    for start in range(0, len(deleted), 5_000):
-        chunk = deleted[start : start + 5_000]
-        sql_text = "\n".join(f"DELETE FROM {kind} WHERE id = {sql_literal(eid)};" for eid in chunk) + "\n"
-        import_again(client, sql_text, f"{kind}-delete-{start}.sql")
-        state.executemany(f"DELETE FROM {kind} WHERE id = ?", [(eid,) for eid in chunk])
-        state.commit()
-
-    state.close()
-    log(f"sync/{kind}: done")
 
 
 def main() -> None:
@@ -568,9 +585,11 @@ def main() -> None:
         skip_fts = "--skip-fts" in sys.argv
         seed(kind, sqlite_path, resume_rowid=resume, skip_base=skip_base, skip_fts=skip_fts)
     elif cmd == "sync":
+        bulk = os.environ.get("ALLOW_BULK") == "1"
+        dry_run = os.environ.get("DRY_RUN") == "1"
         kinds = list(TABLES) if len(sys.argv) < 3 or sys.argv[2] == "all" else [sys.argv[2]]
         for kind in kinds:
-            sync(kind)
+            sync(kind, bulk=bulk, dry_run=dry_run)
     else:
         raise SystemExit(f"Unknown command: {cmd}")
 

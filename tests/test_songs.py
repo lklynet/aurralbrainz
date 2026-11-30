@@ -148,15 +148,15 @@ class SongsTest(unittest.TestCase):
 class IdsTest(unittest.TestCase):
     def test_an_isrc_names_the_ep_over_a_compilation(self):
         rows = [("one", "Song", 900, "compilation ep"), ("two", "Other", 900, "compilation")]
-        con = build.connect()
-        fill(con, rows)
-        con.close()
         known = recording_ids(rows)
         folder = Path(SCRATCH.name)
         (folder / "isrcs.csv").write_text(f"isrc:ONE,{known['one']}\nisrc:TWO,{known['two']}\n")
         for source in ("deezer_albums", "deezer_artists"):
             (folder / f"{source}.csv").write_text(f"none,{UUID(int=0)}\n")
-        with mock.patch.object(ids, "work", folder):
+        with mock.patch.object(build, "work", folder), mock.patch.object(ids, "work", folder):
+            con = build.connect()
+            fill(con, rows)
+            con.close()
             con = ids.connect()
             self.addCleanup(con.close)
             ids.collect(con, folder)

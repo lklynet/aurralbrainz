@@ -8,6 +8,7 @@ StartLimitBurst=3
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
+ExecStartPre=-/bin/sh /opt/aurral-data/deploy/update.sh
 ExecStart=/bin/sh /opt/aurral-data/deploy/daily.sh
 Restart=on-failure
 RestartSec=5min
