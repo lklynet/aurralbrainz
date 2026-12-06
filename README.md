@@ -22,6 +22,7 @@ Static files, JSON and gzip-encoded, under `v1/`:
 | `v1/genre/<slug>` | Top 200 artists in the genre by tag fit and listeners |
 | `v1/genres` | Genre index |
 | `v1/fresh-releases` | Albums, EPs and singles first released in the last 90 days or the next 90, newest first |
+| `v1/pool-stats` | Listener-weighted ListenBrainz pool baselines: artist popularity buckets & percentiles, genre shares, and release-decade shares |
 
 A merged MBID gets a copy of the current file, so old IDs keep working. Listener counts keep one significant figure and lists sort on two, so a file only changes when its popularity really moves. Every list has a fixed order, so the same data always builds the same bytes. That keeps uploads small and caches warm.
 

@@ -77,6 +77,8 @@ STEP="genres"
 "$PY" "$REPO/aurral_data/build.py" genres
 STEP="fresh"
 "$PY" "$REPO/aurral_data/build.py" fresh
+STEP="pool_stats"
+"$PY" "$REPO/aurral_data/build.py" pool-stats
 STEP="albums"
 "$PY" "$REPO/aurral_data/build.py" albums
 if [ -f "$DATA_DIR/.cf" ]; then

@@ -32,6 +32,18 @@ POPULAR_TRACKS_MAX = 3
 GENRE_ARTISTS_LIMIT = 200
 CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400"
 FRESH_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400"
+POOL_STATS_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800"
+POOL_LISTENER_BUCKETS = (
+    (10, 50),
+    (50, 200),
+    (200, 1000),
+    (1000, 5000),
+    (5000, 25000),
+    (25000, 100000),
+    (100000, None),
+)
+POOL_PERCENTILES = (10, 25, 50, 75, 90, 95, 99)
+POOL_GENRES_LIMIT = 150
 FRESH_RELEASE_DAYS = 90
 FRESH_RELEASE_TYPES = ("Album", "EP", "Single")
 VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
@@ -715,6 +727,139 @@ def publish_fresh(publisher: Publisher) -> None:
     log(f"fresh: {len(releases)} releases, {publisher.uploaded} uploads")
 
 
+def build_pool_stats(con: duckdb.DuckDBPyConnection) -> dict:
+    artist_total, total_weight = con.execute(
+        "SELECT count(*)::BIGINT, coalesce(sum(listeners), 0)::BIGINT FROM artist_stats WHERE listeners >= 10"
+    ).fetchone()
+    percentiles: list[dict] = []
+    buckets: list[dict] = []
+    if total_weight > 0:
+        pct_values = ", ".join(f"({p})" for p in POOL_PERCENTILES)
+        pct_rows = con.execute(f"""
+            WITH ordered AS (
+                SELECT listeners,
+                       sum(listeners) OVER (ORDER BY listeners, artist) AS cum,
+                       sum(listeners) OVER () AS total
+                FROM artist_stats
+                WHERE listeners >= 10
+            )
+            SELECT t.p, shown(min(ordered.listeners)) AS listeners
+            FROM (VALUES {pct_values}) AS t(p)
+            JOIN ordered ON ordered.cum * 100 >= ordered.total * t.p
+            GROUP BY t.p
+            ORDER BY t.p
+        """).fetchall()
+        percentiles = [{"p": int(p), "listeners": int(val)} for p, val in pct_rows]
+
+        bucket_rows = dict(con.execute("""
+            SELECT
+                CASE
+                    WHEN listeners < 50 THEN 0
+                    WHEN listeners < 200 THEN 1
+                    WHEN listeners < 1000 THEN 2
+                    WHEN listeners < 5000 THEN 3
+                    WHEN listeners < 25000 THEN 4
+                    WHEN listeners < 100000 THEN 5
+                    ELSE 6
+                END AS idx,
+                sum(listeners)::DOUBLE AS weight
+            FROM artist_stats
+            WHERE listeners >= 10
+            GROUP BY idx
+        """).fetchall())
+        for idx, (low, high) in enumerate(POOL_LISTENER_BUCKETS):
+            buckets.append({
+                "min": low,
+                "max": high,
+                "share": round(float(bucket_rows.get(idx, 0.0)) / float(total_weight), 4),
+            })
+
+    median_listeners = next((row["listeners"] for row in percentiles if row["p"] == 50), 0)
+
+    genre_rows = con.execute(f"""
+        WITH tagged AS (
+            SELECT st.listeners::DOUBLE / len(c.genres) AS weight, unnest(c.genres) AS genre
+            FROM core c
+            JOIN artist_stats st ON st.artist = c.id
+            WHERE st.listeners >= 10 AND len(c.genres) > 0
+        ),
+        grouped AS (
+            SELECT genre, sum(weight) AS weight
+            FROM tagged
+            GROUP BY genre
+        ),
+        total AS (
+            SELECT sum(weight) AS total FROM grouped
+        )
+        SELECT g.genre, g.weight / t.total AS share
+        FROM grouped g, total t
+        WHERE t.total > 0
+        ORDER BY share DESC, g.genre
+    """).fetchall()
+    merged_genres: dict[str, dict] = {}
+    for name, share in genre_rows:
+        key = genre_key(name)
+        if not key:
+            continue
+        existing = merged_genres.get(key)
+        if existing:
+            existing["share"] += float(share)
+        else:
+            merged_genres[key] = {"key": key, "name": name, "share": float(share)}
+    genres = [
+        {"key": item["key"], "name": item["name"], "share": round(item["share"], 5)}
+        for item in sorted(merged_genres.values(), key=lambda g: (-g["share"], g["key"]))[:POOL_GENRES_LIMIT]
+        if round(item["share"], 5) > 0
+    ]
+
+    decade_rows = con.execute("""
+        WITH dated AS (
+            SELECT (TRY_CAST(left(s.firstReleaseDate, 4) AS INTEGER) // 10) * 10 AS decade,
+                   st.listeners::DOUBLE AS weight
+            FROM summaries s
+            JOIN album_stats st ON st.rg = s.rg
+            WHERE NOT s.bootlegOnly
+              AND st.listeners >= 10
+              AND length(s.firstReleaseDate) >= 4
+              AND TRY_CAST(left(s.firstReleaseDate, 4) AS INTEGER) BETWEEN 1950 AND year(current_date)
+        ),
+        grouped AS (
+            SELECT decade, sum(weight) AS weight
+            FROM dated
+            GROUP BY decade
+        ),
+        total AS (
+            SELECT sum(weight) AS total FROM grouped
+        )
+        SELECT g.decade, round(g.weight / t.total, 4) AS share
+        FROM grouped g, total t
+        WHERE t.total > 0
+        ORDER BY g.decade
+    """).fetchall()
+    decades = [{"decade": int(decade), "share": float(share)} for decade, share in decade_rows]
+
+    return {
+        "version": 1,
+        "artists": {
+            "total": int(artist_total),
+            "medianListeners": int(median_listeners),
+            "percentiles": percentiles,
+            "buckets": buckets,
+        },
+        "genres": genres,
+        "decades": decades,
+    }
+
+
+def publish_pool_stats(publisher: Publisher) -> None:
+    con = connect()
+    doc = build_pool_stats(con)
+    con.close()
+    publisher.add("pool-stats", doc, cache_control=POOL_STATS_CACHE_CONTROL)
+    publisher.finish("pool-stats")
+    log(f"pool-stats: {doc['artists']['total']} artists, {len(doc['genres'])} genres, {publisher.uploaded} uploads")
+
+
 def backup_state() -> None:
     target = root / "state-backup"
     target.mkdir(exist_ok=True)
@@ -852,6 +997,8 @@ if __name__ == "__main__":
         publish_genres(Publisher(dry_run))
     elif stage == "fresh":
         publish_fresh(Publisher(dry_run))
+    elif stage == "pool-stats":
+        publish_pool_stats(Publisher(dry_run))
     elif stage == "backup":
         backup_state()
     elif stage == "status":

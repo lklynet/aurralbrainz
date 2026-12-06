@@ -285,6 +285,54 @@ class BuildChurnTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_pool_stats_computes_listener_weighted_distributions(self):
+        con = self.build.connect()
+        try:
+            for name in ("core", "summaries"):
+                _, columns = self.build.SCHEMAS[name]
+                spec = ", ".join(f'"{col}" {kind}' for col, kind in columns.items())
+                con.execute(f"CREATE TABLE {name} ({spec})")
+            con.execute("CREATE TABLE artist_stats (artist UUID, listeners BIGINT)")
+            con.execute("CREATE TABLE album_stats (rg UUID, listeners BIGINT)")
+            con.executemany(
+                "INSERT INTO core VALUES (?, ?, NULL, ?, '{}')",
+                [
+                    (mbid(1), "Small", ["Shoegaze", "Dream Pop"]),
+                    (mbid(2), "Big", ["Pop"]),
+                    (mbid(3), "Tiny", ["Noise"]),
+                ],
+            )
+            con.executemany(
+                "INSERT INTO artist_stats VALUES (?, ?)",
+                [(mbid(1), 100), (mbid(2), 900), (mbid(3), 5)],
+            )
+            con.executemany(
+                "INSERT INTO summaries (rg, firstReleaseDate, bootlegOnly) VALUES (?, ?, ?)",
+                [
+                    (mbid(10), "1991-11-04", False),
+                    (mbid(11), "2022-05-01", False),
+                    (mbid(12), "1994-01-01", True),
+                ],
+            )
+            con.executemany(
+                "INSERT INTO album_stats VALUES (?, ?)",
+                [(mbid(10), 300), (mbid(11), 700), (mbid(12), 5000)],
+            )
+            doc = self.build.build_pool_stats(con)
+            self.assertEqual(doc["version"], 1)
+            self.assertEqual(doc["artists"]["total"], 2)
+            self.assertEqual(doc["artists"]["medianListeners"], 900)
+            self.assertEqual(
+                [(g["key"], g["share"]) for g in doc["genres"]],
+                [("pop", 0.9), ("dream-pop", 0.05), ("shoegaze", 0.05)],
+            )
+            self.assertEqual(
+                doc["decades"],
+                [{"decade": 1990, "share": 0.3}, {"decade": 2020, "share": 0.7}],
+            )
+        finally:
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()
