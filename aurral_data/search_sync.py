@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from build import HELD_EXIT, send_gotify
+from origin_sync import origin_enabled, push_delta, write_search_delta
 from search_index import (
     ALBUMS_SCHEMA,
     ARTISTS_SCHEMA,
@@ -542,6 +543,24 @@ def sync(kind: str, bulk: bool = False, dry_run: bool = False) -> None:
         log(f"sync/{kind}: {len(upserts)} upserts, {len(deleted)} deletes")
         if dry_run or not changed:
             return
+        if origin_enabled():
+            cols = tuple(c for c in TABLES[kind]["columns"] if c != "rowid")
+            delta_path = work / "tmp" / f"delta-search-{kind}-{os.getpid()}.sqlite"
+            delta_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                write_search_delta(delta_path, cols, upserts, deleted)
+                push_delta(kind, delta_path)
+            finally:
+                if delta_path.exists():
+                    delta_path.unlink()
+            if state_updates:
+                state.executemany(f"INSERT OR REPLACE INTO {kind} VALUES (?, ?, ?)", state_updates)
+            if deleted:
+                state.executemany(f"DELETE FROM {kind} WHERE id = ?", [(eid,) for eid in deleted])
+            state.commit()
+            log(f"sync/{kind}: pushed to origin")
+            return
+
         if not bulk and changed > SEARCH_LIMIT:
             cost = changed * ROW_PRICE_PER_MILLION / 1_000_000
             message = (
@@ -578,6 +597,28 @@ def sync(kind: str, bulk: bool = False, dry_run: bool = False) -> None:
         state.close()
 
 
+def record_state(kind: str, sqlite_path: Path) -> None:
+    spec = TABLES[kind]
+    src = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
+    state = open_state()
+    try:
+        state.execute(f"DELETE FROM {kind}")
+        cols = ", ".join(spec["columns"])
+        cursor = src.execute(f"SELECT {cols} FROM {kind} ORDER BY rowid ASC")
+        total = 0
+        while rows := cursor.fetchmany(50_000):
+            state.executemany(
+                f"INSERT OR REPLACE INTO {kind} VALUES (?, ?, ?)",
+                [(r[1], r[0], row_hash(r[1:])) for r in rows],
+            )
+            state.commit()
+            total += len(rows)
+        log(f"record-state/{kind}: recorded {total} rows from {sqlite_path}")
+    finally:
+        src.close()
+        state.close()
+
+
 def main() -> None:
     cmd = sys.argv[1]
     if cmd == "seed":
@@ -587,6 +628,10 @@ def main() -> None:
         skip_base = "--skip-base" in sys.argv
         skip_fts = "--skip-fts" in sys.argv
         seed(kind, sqlite_path, resume_rowid=resume, skip_base=skip_base, skip_fts=skip_fts)
+    elif cmd == "record-state":
+        kind = sys.argv[2]
+        sqlite_path = Path(sys.argv[3])
+        record_state(kind, sqlite_path)
     elif cmd == "sync":
         bulk = os.environ.get("ALLOW_BULK") == "1"
         dry_run = os.environ.get("DRY_RUN") == "1"

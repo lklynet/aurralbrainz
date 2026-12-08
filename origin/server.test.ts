@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, it } from "node:test";
+import { deflateRawSync, gzipSync } from "node:zlib";
+import { applyDeltaFile } from "./apply.ts";
+import { createHandler, openStores, type Stores } from "./server.ts";
+
+const cleanup: (() => void)[] = [];
+
+afterEach(() => {
+  while (cleanup.length > 0) {
+    cleanup.pop()?.();
+  }
+});
+
+function createTestEnv(rateLimitPerMin = 0) {
+  const dir = mkdtempSync(join(tmpdir(), "aurral-origin-test-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+
+  const zdict = Buffer.from(
+    '{"id":"","name":"","title":"","artistId":"","releases":[{"tracks":[{"recordingId":"","durationMs":}]}]}',
+  );
+
+  // Build docs delta and apply
+  const docsDelta = join(dir, "docs-delta.sqlite");
+  const dd = new DatabaseSync(docsDelta);
+  dd.exec(`
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+    CREATE TABLE docs (key TEXT PRIMARY KEY, body BLOB NOT NULL, codec INTEGER NOT NULL, etag TEXT NOT NULL);
+    CREATE TABLE aliases (alias TEXT PRIMARY KEY, target TEXT NOT NULL);
+  `);
+  dd.prepare("INSERT INTO meta VALUES (?, ?)").run("zdict", zdict);
+
+  const artistJson = Buffer.from(JSON.stringify({ id: "a-1", name: "Radiohead", listeners: 500000 }));
+  const albumJson = Buffer.from(JSON.stringify({ id: "rg-1", title: "OK Computer", listeners: 400000 }));
+  const genreJson = Buffer.from(JSON.stringify({ name: "Hip Hop", artists: [] }));
+  const statusJson = Buffer.from(JSON.stringify({ status: "ok", counts: { artists: 1 } }));
+
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run(
+    "v1/artist/a-1",
+    deflateRawSync(artistJson, { dictionary: zdict }),
+    2,
+    "etag-artist-1",
+  );
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run(
+    "v1/album/rg-1",
+    gzipSync(albumJson),
+    1,
+    "etag-album-1",
+  );
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run(
+    "v1/genre/hip%20hop",
+    genreJson,
+    0,
+    "etag-genre-1",
+  );
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run(
+    "_meta/status.json",
+    statusJson,
+    0,
+    "etag-status-1",
+  );
+  dd.prepare("INSERT INTO aliases VALUES (?, ?)").run("v1/artist/old-a-1", "v1/artist/a-1");
+  dd.close();
+  applyDeltaFile(dir, "docs", docsDelta, 0);
+
+  // Build artists delta
+  const artistsDelta = join(dir, "artists-delta.sqlite");
+  const ad = new DatabaseSync(artistsDelta);
+  ad.exec(`
+    CREATE TABLE upserts (
+      id TEXT, name TEXT, name_key TEXT, sort_name TEXT, type TEXT,
+      disambiguation TEXT, genres TEXT, aliases TEXT, folded TEXT, image TEXT, listeners INTEGER
+    );
+  `);
+  ad.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "a-1",
+    "Radiohead",
+    "radiohead",
+    "Radiohead",
+    "Group",
+    "",
+    '["alternative rock"]',
+    '["On a Friday"]',
+    "",
+    "https://img/rh.jpg",
+    500000,
+  );
+  ad.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "a-2",
+    "Björk",
+    "bjork",
+    "Björk",
+    "Person",
+    "",
+    '["art pop"]',
+    "[]",
+    "bjork",
+    null,
+    300000,
+  );
+  ad.close();
+  applyDeltaFile(dir, "artists", artistsDelta, 0);
+
+  // Build albums delta
+  const albumsDelta = join(dir, "albums-delta.sqlite");
+  const ald = new DatabaseSync(albumsDelta);
+  ald.exec(`
+    CREATE TABLE upserts (
+      id TEXT, title TEXT, title_key TEXT, artist_id TEXT, artist_name TEXT,
+      type TEXT, secondary_types TEXT, release_date TEXT, cover TEXT, folded TEXT, listeners INTEGER
+    );
+  `);
+  ald.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "rg-1",
+    "OK Computer",
+    "okcomputer",
+    "a-1",
+    "Radiohead",
+    "Album",
+    "[]",
+    "1997-05-21",
+    "https://img/ok.jpg",
+    "",
+    400000,
+  );
+  ald.close();
+  applyDeltaFile(dir, "albums", albumsDelta, 0);
+
+  // Build tracks + ids delta
+  const tracksDelta = join(dir, "tracks-delta.sqlite");
+  const td = new DatabaseSync(tracksDelta);
+  td.exec(`
+    CREATE TABLE upserts (
+      id TEXT, title TEXT, title_key TEXT, artist_id TEXT, artist_name TEXT,
+      album_id TEXT, album_title TEXT, cover TEXT, duration_ms INTEGER, folded TEXT, listeners INTEGER
+    );
+  `);
+  td.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "rec-1",
+    "Paranoid Android",
+    "paranoidandroid",
+    "a-1",
+    "Radiohead",
+    "rg-1",
+    "OK Computer",
+    "https://img/ok.jpg",
+    383000,
+    "",
+    350000,
+  );
+  td.close();
+  applyDeltaFile(dir, "tracks", tracksDelta, 0);
+
+  const idsDelta = join(dir, "ids-delta.sqlite");
+  const idd = new DatabaseSync(idsDelta);
+  idd.exec("CREATE TABLE upserts (key TEXT, recording BLOB, album BLOB, artist BLOB);");
+  idd.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?)").run(
+    "isrc:GBAYE9701371",
+    Buffer.from("11111111222233334444555555555555", "hex"),
+    Buffer.from("aaaaaaaa222233334444555555555555", "hex"),
+    Buffer.from("bbbbbbbb222233334444555555555555", "hex"),
+  );
+  idd.close();
+  applyDeltaFile(dir, "ids", idsDelta, 0);
+
+  const stores: Stores = openStores(dir);
+  const server: Server = createServer(createHandler(() => stores, { rateLimitPerMin }));
+  cleanup.push(() => {
+    server.close();
+    stores.close();
+  });
+
+  return new Promise<{ dir: string; baseUrl: string }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === "object");
+      resolve({ dir, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+describe("aurral-data origin server", () => {
+  it("serves docs across plain, gzip, and zdict codecs, resolves aliases, and honors ETags", async () => {
+    const { baseUrl } = await createTestEnv();
+
+    const health = await fetch(`${baseUrl}/_health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
+
+    const artist = await fetch(`${baseUrl}/v1/artist/a-1`);
+    assert.equal(artist.status, 200);
+    assert.equal(artist.headers.get("etag"), '"etag-artist-1"');
+    assert.match(artist.headers.get("cache-control") ?? "", /max-age=86400/);
+    assert.deepEqual(await artist.json(), { id: "a-1", name: "Radiohead", listeners: 500000 });
+
+    const notModified = await fetch(`${baseUrl}/v1/artist/a-1`, {
+      headers: { "If-None-Match": '"etag-artist-1"' },
+    });
+    assert.equal(notModified.status, 304);
+
+    const alias = await fetch(`${baseUrl}/v1/artist/old-a-1`);
+    assert.equal(alias.status, 200);
+    assert.deepEqual(await alias.json(), { id: "a-1", name: "Radiohead", listeners: 500000 });
+
+    const album = await fetch(`${baseUrl}/v1/album/rg-1`);
+    assert.equal(album.status, 200);
+    assert.deepEqual(await album.json(), { id: "rg-1", title: "OK Computer", listeners: 400000 });
+
+    const genre = await fetch(`${baseUrl}/v1/genre/hip%20hop`);
+    assert.equal(genre.status, 200);
+    assert.deepEqual(await genre.json(), { name: "Hip Hop", artists: [] });
+
+    const status = await fetch(`${baseUrl}/_meta/status.json`);
+    assert.equal(status.status, 200);
+    assert.equal(status.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await status.json(), { status: "ok", counts: { artists: 1 } });
+
+    const missing = await fetch(`${baseUrl}/v1/artist/does-not-exist`);
+    assert.equal(missing.status, 404);
+  });
+
+  it("answers search, legacy search, and /v1/ids with exact D1 worker shapes", async () => {
+    const { baseUrl } = await createTestEnv();
+
+    const all = await fetch(`${baseUrl}/v1/search?q=radiohead`);
+    assert.equal(all.status, 200);
+    const allJson = (await all.json()) as { artists: { name: string }[]; albums: { title: string }[]; tracks: { title: string }[] };
+    assert.equal(allJson.artists[0]?.name, "Radiohead");
+    assert.equal(allJson.albums[0]?.title, "OK Computer");
+    assert.equal(allJson.tracks[0]?.title, "Paranoid Android");
+
+    const diacritic = await fetch(`${baseUrl}/v1/search/artist?q=bjork`);
+    const diaJson = (await diacritic.json()) as { artists: { name: string }[] };
+    assert.equal(diaJson.artists[0]?.name, "Björk");
+
+    const legacy = await fetch(`${baseUrl}/search/artist?q=radiohead`);
+    const legacyJson = (await legacy.json()) as { id: string; images: { kind: string; url: string }[] }[];
+    assert.equal(legacyJson[0]?.id, "a-1");
+    assert.deepEqual(legacyJson[0]?.images, [{ kind: "Poster", url: "https://img/rh.jpg" }]);
+
+    const ids = await fetch(`${baseUrl}/v1/ids?keys=isrc:GBAYE9701371,bad-key`);
+    assert.equal(ids.status, 200);
+    assert.deepEqual(await ids.json(), {
+      ids: {
+        "isrc:GBAYE9701371": {
+          recordingId: "11111111-2222-3333-4444-555555555555",
+          albumId: "aaaaaaaa-2222-3333-4444-555555555555",
+          artistId: "bbbbbbbb-2222-3333-4444-555555555555",
+        },
+      },
+    });
+  });
+
+  it("sees live WAL delta updates and deletes without reopening databases", async () => {
+    const { dir, baseUrl } = await createTestEnv();
+
+    const delta = join(dir, "live-artists-delta.sqlite");
+    const db = new DatabaseSync(delta);
+    db.exec(`
+      CREATE TABLE upserts (
+        id TEXT, name TEXT, name_key TEXT, sort_name TEXT, type TEXT,
+        disambiguation TEXT, genres TEXT, aliases TEXT, folded TEXT, image TEXT, listeners INTEGER
+      );
+      CREATE TABLE deletes (id TEXT);
+    `);
+    db.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "a-3",
+      "Boards of Canada",
+      "boardsofcanada",
+      "Boards of Canada",
+      "Group",
+      "",
+      '["ambient"]',
+      "[]",
+      "",
+      null,
+      250000,
+    );
+    db.prepare("INSERT INTO deletes VALUES (?)").run("a-2");
+    db.close();
+
+    const summary = applyDeltaFile(dir, "artists", delta, 0);
+    assert.equal(summary.upserts, 1);
+    assert.equal(summary.deletes, 1);
+
+    const added = await (await fetch(`${baseUrl}/v1/search/artist?q=boards`)).json() as { artists: { name: string }[] };
+    assert.equal(added.artists[0]?.name, "Boards of Canada");
+
+    const removed = await (await fetch(`${baseUrl}/v1/search/artist?q=bjork`)).json() as { artists: { name: string }[] };
+    assert.equal(removed.artists.length, 0);
+  });
+
+  it("enforces per-IP rate limiting on search routes", async () => {
+    const { baseUrl } = await createTestEnv(2);
+    const headers = { "CF-Connecting-IP": "203.0.113.7" };
+    assert.equal((await fetch(`${baseUrl}/v1/search/artist?q=radiohead`, { headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/v1/search/artist?q=radiohead`, { headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/v1/search/artist?q=radiohead`, { headers })).status, 429);
+  });
+});

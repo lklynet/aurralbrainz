@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import asyncpg
 import duckdb
 
 from build import HELD_EXIT, log, send_gotify, work
+from origin_sync import origin_enabled, push_delta, write_ids_delta
 from search_sync import D1Client, import_again
 from songs import PICK
 
@@ -111,6 +113,34 @@ def send(bulk: bool, dry_run: bool) -> None:
     log(f"ids: {total} keys, {changed} changed, {removed} removed")
     if dry_run:
         return
+    if origin_enabled():
+        delta_path = work / "tmp" / f"delta-ids-{os.getpid()}.sqlite"
+        delta_path.parent.mkdir(parents=True, exist_ok=True)
+        for start in range(0, changed, CHUNK_ROWS):
+            window = f"n > {start} AND n <= {start + CHUNK_ROWS}"
+            rows = con.execute(f"SELECT key, recording, album, artist FROM changed WHERE {window} ORDER BY n").fetchall()
+            try:
+                write_ids_delta(delta_path, rows, [])
+                push_delta("ids", delta_path)
+            finally:
+                if delta_path.exists():
+                    delta_path.unlink()
+            con.execute(f"DELETE FROM sent WHERE key IN (SELECT key FROM changed WHERE {window})")
+            con.execute(f"INSERT INTO sent SELECT key, recording, album, artist FROM changed WHERE {window}")
+            log(f"ids: {min(start + CHUNK_ROWS, changed)} of {changed} pushed to origin")
+        for start in range(0, removed, CHUNK_ROWS):
+            window = f"n > {start} AND n <= {start + CHUNK_ROWS}"
+            keys = [key for (key,) in con.execute(f"SELECT key FROM removed WHERE {window}").fetchall()]
+            try:
+                write_ids_delta(delta_path, [], keys)
+                push_delta("ids", delta_path)
+            finally:
+                if delta_path.exists():
+                    delta_path.unlink()
+            con.execute(f"DELETE FROM sent WHERE key IN (SELECT key FROM removed WHERE {window})")
+        con.close()
+        log("ids: done (origin)")
+        return
     if not bulk and changed + removed > SEND_LIMIT:
         cost = (changed + removed) * ROW_PRICE_PER_MILLION / 1_000_000
         message = (f"ids: {changed + removed} rows changed, over the limit of {SEND_LIMIT}. Nothing was sent. "
@@ -136,5 +166,51 @@ def send(bulk: bool, dry_run: bool) -> None:
     log("ids: done")
 
 
+def seed_sqlite(tracks_sqlite_path: Path) -> None:
+    con = connect()
+    folder = work / "ids"
+    folder.mkdir(exist_ok=True)
+    asyncio.run(export(folder))
+    collect(con, folder)
+    total = con.execute("SELECT count(*) FROM fresh").fetchone()[0]
+    log(f"ids: seeding {total} keys into {tracks_sqlite_path}")
+    db = sqlite3.connect(str(tracks_sqlite_path))
+    db.execute("PRAGMA journal_mode=OFF")
+    db.execute("PRAGMA synchronous=OFF")
+    db.execute("PRAGMA temp_store=MEMORY")
+    db.execute("DROP TABLE IF EXISTS ids")
+    db.execute(SCHEMA)
+    cursor = con.execute("SELECT key, recording, album, artist FROM fresh ORDER BY key")
+    written = 0
+    while rows := cursor.fetchmany(50_000):
+        db.executemany(
+            "INSERT INTO ids (key, recording, album, artist) VALUES (?, ?, ?, ?)",
+            [
+                (
+                    key,
+                    recording.bytes if recording is not None else None,
+                    album.bytes if album is not None else None,
+                    artist.bytes,
+                )
+                for key, recording, album, artist in rows
+            ],
+        )
+        db.commit()
+        written += len(rows)
+        if written % 500_000 == 0:
+            log(f"ids: {written}/{total} written")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.commit()
+    db.close()
+    con.execute("DELETE FROM sent")
+    con.execute("INSERT INTO sent SELECT key, recording, album, artist FROM fresh")
+    con.close()
+    log(f"ids: seeded {written} keys into {tracks_sqlite_path}")
+
+
 if __name__ == "__main__":
-    send(sys.argv[1] == "seed", os.environ.get("DRY_RUN") == "1")
+    if sys.argv[1] == "seed-sqlite":
+        seed_sqlite(Path(sys.argv[2]))
+    else:
+        send(sys.argv[1] == "seed", os.environ.get("DRY_RUN") == "1")

@@ -1,0 +1,955 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { gunzipSync, inflateRawSync } from "node:zlib";
+
+const MAX_AGE = 60 * 60;
+const DEFAULT_LIMIT = 24;
+const MAX_LIMIT = 50;
+const FTS_WINDOW = 120;
+const EXACT_WINDOW = 25;
+const MAX_TOKENS = 8;
+const MAX_ID_KEYS = 100;
+const ID_KEY = /^(?:isrc:[A-Z0-9]{12}|deezer-(?:album|artist):\d{1,20})$/;
+
+const DOC_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400";
+const FRESH_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400";
+const POOL_STATS_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800";
+const SEARCH_CACHE_CONTROL = `public, max-age=${MAX_AGE}, stale-while-revalidate=${MAX_AGE}`;
+const NOT_FOUND_CACHE_CONTROL = "public, max-age=300";
+
+const CODEC_PLAIN = 0;
+const CODEC_GZIP = 1;
+const CODEC_DEFLATE_DICT = 2;
+
+type RawRow = Record<string, SQLOutputValue>;
+
+type ArtistRow = {
+  id: string;
+  name: string;
+  name_key: string;
+  sort_name: string;
+  type: string | null;
+  disambiguation: string;
+  genres: string;
+  aliases: string;
+  image: string | null;
+  listeners: number;
+};
+
+type AlbumRow = {
+  id: string;
+  title: string;
+  title_key: string;
+  artist_id: string | null;
+  artist_name: string;
+  type: string;
+  secondary_types: string;
+  release_date: string | null;
+  cover: string | null;
+  listeners: number;
+};
+
+type TrackRow = {
+  id: string;
+  title: string;
+  title_key: string;
+  artist_id: string | null;
+  artist_name: string;
+  album_id: string | null;
+  album_title: string;
+  cover: string | null;
+  duration_ms: number | null;
+  listeners: number;
+};
+
+type SearchArtist = {
+  id: string;
+  name: string;
+  sortName: string;
+  type: string | null;
+  disambiguation: string;
+  genres: string[];
+  aliases: string[];
+  image: string | null;
+  listeners: number;
+};
+
+type SearchAlbum = {
+  id: string;
+  title: string;
+  artistId: string | null;
+  artistName: string;
+  type: string;
+  secondaryTypes: string[];
+  releaseDate: string | null;
+  cover: string | null;
+  listeners: number;
+};
+
+type SearchTrack = {
+  recordingId: string;
+  title: string;
+  artistId: string | null;
+  artistName: string;
+  albumId: string | null;
+  albumTitle: string;
+  cover: string | null;
+  durationMs: number | null;
+  listeners: number;
+};
+
+type DocRow = {
+  body: Uint8Array;
+  codec: number;
+  etag: string;
+};
+
+export interface Stores {
+  docs: DatabaseSync;
+  artists: DatabaseSync;
+  albums: DatabaseSync;
+  tracks: DatabaseSync;
+  zdict: Buffer | null;
+  close(): void;
+}
+
+function asString(value: SQLOutputValue | undefined, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function asNullableString(value: SQLOutputValue | undefined): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asNumber(value: SQLOutputValue | undefined, fallback = 0): number {
+  return typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : fallback;
+}
+
+function asNullableNumber(value: SQLOutputValue | undefined): number | null {
+  return typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : null;
+}
+
+function asBytes(value: SQLOutputValue | undefined): Uint8Array | null {
+  return value instanceof Uint8Array ? value : null;
+}
+
+function openReadOnly(filePath: string): DatabaseSync {
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  return db;
+}
+
+export function openStores(dataDir: string): Stores {
+  const docs = openReadOnly(join(dataDir, "docs.sqlite"));
+  const artists = openReadOnly(join(dataDir, "artists.sqlite"));
+  const albums = openReadOnly(join(dataDir, "albums.sqlite"));
+  const tracks = openReadOnly(join(dataDir, "tracks.sqlite"));
+
+  let zdict: Buffer | null = null;
+  try {
+    const row = docs.prepare("SELECT value FROM meta WHERE key = 'zdict'").get() as RawRow | undefined;
+    const bytes = asBytes(row?.value);
+    if (bytes && bytes.byteLength > 0) {
+      zdict = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+  } catch {
+    zdict = null;
+  }
+
+  return {
+    docs,
+    artists,
+    albums,
+    tracks,
+    zdict,
+    close() {
+      docs.close();
+      artists.close();
+      albums.close();
+      tracks.close();
+    },
+  };
+}
+
+function stripDiacritics(text: string): string {
+  return text.toLowerCase().normalize("NFKD").replace(/\p{Mn}+/gu, "");
+}
+
+function foldKey(text: string): string {
+  const raw = text.trim();
+  if (!raw) return "";
+  const folded = stripDiacritics(raw)
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+  return folded || raw.toLowerCase();
+}
+
+function withoutLeadingThe(key: string): string {
+  return key.startsWith("the") && key.length > 3 ? key.slice(3) : key;
+}
+
+function extractTokens(text: string): string[] {
+  const normalized = stripDiacritics(text);
+  const matches = normalized.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return matches.slice(0, MAX_TOKENS);
+}
+
+function buildFtsMatch(text: string, column?: string): string | null {
+  const tokens = extractTokens(text);
+  const parts: string[] = [];
+  if (tokens.length > 0) {
+    const terms = tokens.map((token, index) => {
+      const escaped = token.replace(/"/g, '""');
+      const prefix = index === tokens.length - 1 && token.length >= 2 ? "*" : "";
+      return `"${escaped}"${prefix}`;
+    });
+    const clause = terms.join(" ");
+    parts.push(column ? `${column} : (${clause})` : `(${clause})`);
+  }
+  const key = foldKey(text);
+  if (key && tokens.length > 1 && text.trim().split(/\s+/).length === 1) {
+    const escaped = key.replace(/"/g, '""');
+    parts.push(`folded : "${escaped}"*`);
+  }
+  if (parts.length === 0) return null;
+  return parts.length === 1 ? parts[0]! : parts.join(" OR ");
+}
+
+function parseJsonArray(raw: string): string[] {
+  if (!raw || raw === "[]") return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseLimit(raw: string | null, fallback = DEFAULT_LIMIT): number {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.min(parsed, MAX_LIMIT);
+}
+
+function popScore(listeners: number): number {
+  return Math.log10(Math.max(0, listeners) + 1) * 1.5;
+}
+
+function allTokensIn(tokens: string[], text: string): boolean {
+  if (tokens.length === 0) return false;
+  const haystack = stripDiacritics(text);
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function scoreArtist(row: ArtistRow, aliases: string[], queryKey: string, tokens: string[]): number {
+  const nameKey = row.name_key;
+  const queryNoThe = withoutLeadingThe(queryKey);
+  const nameNoThe = withoutLeadingThe(nameKey);
+  let tier = 0.5;
+  if (nameKey === queryKey || (queryNoThe.length >= 3 && nameNoThe === queryNoThe)) {
+    tier = 6.0;
+  } else if (aliases.some((alias) => foldKey(alias) === queryKey)) {
+    tier = 4.5;
+  } else if (
+    (queryKey.length >= 2 && (nameKey.startsWith(queryKey) || nameNoThe.startsWith(queryNoThe))) ||
+    allTokensIn(tokens, row.name)
+  ) {
+    tier = 3.5;
+  } else if (allTokensIn(tokens, `${row.name} ${aliases.join(" ")}`)) {
+    tier = 1.5;
+  }
+  return tier + popScore(row.listeners);
+}
+
+function scoreAlbum(
+  row: AlbumRow,
+  queryKey: string,
+  tokens: string[],
+  artistTokens: string[],
+  secondaryTypes: string[],
+): number {
+  let tier = 0.5;
+  if (row.title_key === queryKey) {
+    tier = 4.5;
+  } else if (
+    (queryKey.length >= 2 && row.title_key.startsWith(queryKey)) ||
+    allTokensIn(tokens, row.title)
+  ) {
+    tier = 3.5;
+  } else if (allTokensIn(tokens, `${row.title} ${row.artist_name}`)) {
+    tier = 2.5;
+  }
+  if (artistTokens.length > 0 && allTokensIn(artistTokens, row.artist_name)) {
+    tier += 2.5;
+  }
+  const studioBonus = secondaryTypes.length === 0 ? 0.3 : 0;
+  return tier + studioBonus + popScore(row.listeners);
+}
+
+function scoreTrack(row: TrackRow, queryKey: string, tokens: string[], artistTokens: string[]): number {
+  let tier = 0.5;
+  if (row.title_key === queryKey) {
+    tier = 4.5;
+  } else if (
+    (queryKey.length >= 2 && row.title_key.startsWith(queryKey)) ||
+    allTokensIn(tokens, row.title)
+  ) {
+    tier = 3.5;
+  } else if (allTokensIn(tokens, `${row.title} ${row.artist_name}`)) {
+    tier = 2.5;
+  }
+  if (artistTokens.length > 0 && allTokensIn(artistTokens, row.artist_name)) {
+    tier += 2.5;
+  }
+  return tier + popScore(row.listeners);
+}
+
+function toArtistRow(raw: RawRow): ArtistRow {
+  return {
+    id: asString(raw.id),
+    name: asString(raw.name),
+    name_key: asString(raw.name_key),
+    sort_name: asString(raw.sort_name),
+    type: asNullableString(raw.type),
+    disambiguation: asString(raw.disambiguation),
+    genres: asString(raw.genres, "[]"),
+    aliases: asString(raw.aliases, "[]"),
+    image: asNullableString(raw.image),
+    listeners: asNumber(raw.listeners),
+  };
+}
+
+function toAlbumRow(raw: RawRow): AlbumRow {
+  return {
+    id: asString(raw.id),
+    title: asString(raw.title),
+    title_key: asString(raw.title_key),
+    artist_id: asNullableString(raw.artist_id),
+    artist_name: asString(raw.artist_name),
+    type: asString(raw.type, "Album"),
+    secondary_types: asString(raw.secondary_types, "[]"),
+    release_date: asNullableString(raw.release_date),
+    cover: asNullableString(raw.cover),
+    listeners: asNumber(raw.listeners),
+  };
+}
+
+function toTrackRow(raw: RawRow): TrackRow {
+  return {
+    id: asString(raw.id),
+    title: asString(raw.title),
+    title_key: asString(raw.title_key),
+    artist_id: asNullableString(raw.artist_id),
+    artist_name: asString(raw.artist_name),
+    album_id: asNullableString(raw.album_id),
+    album_title: asString(raw.album_title),
+    cover: asNullableString(raw.cover),
+    duration_ms: asNullableNumber(raw.duration_ms),
+    listeners: asNumber(raw.listeners),
+  };
+}
+
+function runFts(db: DatabaseSync, sql: string, match: string, limit: number): RawRow[] {
+  try {
+    return db.prepare(sql).all(match, limit) as RawRow[];
+  } catch {
+    return [];
+  }
+}
+
+function searchArtists(db: DatabaseSync, query: string, limit: number): SearchArtist[] {
+  const queryKey = foldKey(query);
+  if (!queryKey) return [];
+  const fts = buildFtsMatch(query);
+  const seen = new Map<string, ArtistRow>();
+
+  const addRows = (rows: RawRow[]) => {
+    for (const raw of rows) {
+      const row = toArtistRow(raw);
+      if (row.id && !seen.has(row.id)) seen.set(row.id, row);
+    }
+  };
+
+  addRows(
+    db
+      .prepare(
+        `SELECT id, name, name_key, sort_name, type, disambiguation, genres, aliases, image, listeners
+         FROM artists WHERE name_key = ? ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(queryKey, EXACT_WINDOW) as RawRow[],
+  );
+
+  if (!queryKey.startsWith("the")) {
+    addRows(
+      db
+        .prepare(
+          `SELECT id, name, name_key, sort_name, type, disambiguation, genres, aliases, image, listeners
+           FROM artists WHERE name_key = ? ORDER BY rowid ASC LIMIT ?`,
+        )
+        .all(`the${queryKey}`, 10) as RawRow[],
+    );
+  }
+
+  if (fts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT a.id, a.name, a.name_key, a.sort_name, a.type, a.disambiguation, a.genres, a.aliases, a.image, a.listeners
+         FROM artists_fts f JOIN artists a ON a.rowid = f.rowid
+         WHERE artists_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        fts,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const tokens = extractTokens(query);
+  return [...seen.values()]
+    .map((row) => {
+      const aliases = parseJsonArray(row.aliases);
+      return {
+        score: scoreArtist(row, aliases, queryKey, tokens),
+        item: {
+          id: row.id,
+          name: row.name,
+          sortName: row.sort_name,
+          type: row.type,
+          disambiguation: row.disambiguation,
+          genres: parseJsonArray(row.genres),
+          aliases,
+          image: row.image,
+          listeners: row.listeners,
+        } satisfies SearchArtist,
+      };
+    })
+    .sort((left, right) => right.score - left.score || right.item.listeners - left.item.listeners)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
+function searchAlbums(db: DatabaseSync, query: string, limit: number, artist = ""): SearchAlbum[] {
+  const queryKey = foldKey(query);
+  if (!queryKey) return [];
+  const seen = new Map<string, AlbumRow>();
+
+  const addRows = (rows: RawRow[]) => {
+    for (const raw of rows) {
+      const row = toAlbumRow(raw);
+      if (row.id && !seen.has(row.id)) seen.set(row.id, row);
+    }
+  };
+
+  addRows(
+    db
+      .prepare(
+        `SELECT id, title, title_key, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
+         FROM albums WHERE title_key = ? ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(queryKey, EXACT_WINDOW) as RawRow[],
+  );
+
+  const titleFts = buildFtsMatch(query, artist ? "title" : undefined);
+  const artistFts = artist ? buildFtsMatch(artist, "artist_name") : null;
+  if (titleFts && artistFts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.listeners
+         FROM albums_fts f JOIN albums a ON a.rowid = f.rowid
+         WHERE albums_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        `(${titleFts}) AND (${artistFts})`,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const generalFts = buildFtsMatch(query);
+  if (generalFts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.listeners
+         FROM albums_fts f JOIN albums a ON a.rowid = f.rowid
+         WHERE albums_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        generalFts,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const tokens = extractTokens(query);
+  const artistTokens = artist ? extractTokens(artist) : [];
+  return [...seen.values()]
+    .map((row) => {
+      const secondaryTypes = parseJsonArray(row.secondary_types);
+      return {
+        score: scoreAlbum(row, queryKey, tokens, artistTokens, secondaryTypes),
+        item: {
+          id: row.id,
+          title: row.title,
+          artistId: row.artist_id,
+          artistName: row.artist_name,
+          type: row.type,
+          secondaryTypes,
+          releaseDate: row.release_date,
+          cover: row.cover,
+          listeners: row.listeners,
+        } satisfies SearchAlbum,
+      };
+    })
+    .sort((left, right) => right.score - left.score || right.item.listeners - left.item.listeners)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
+function searchTracks(db: DatabaseSync, query: string, limit: number, artist = ""): SearchTrack[] {
+  const queryKey = foldKey(query);
+  if (!queryKey) return [];
+  const seen = new Map<string, TrackRow>();
+
+  const addRows = (rows: RawRow[]) => {
+    for (const raw of rows) {
+      const row = toTrackRow(raw);
+      if (row.id && !seen.has(row.id)) seen.set(row.id, row);
+    }
+  };
+
+  addRows(
+    db
+      .prepare(
+        `SELECT id, title, title_key, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners
+         FROM tracks WHERE title_key = ? ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(queryKey, EXACT_WINDOW) as RawRow[],
+  );
+
+  const titleFts = artist ? buildFtsMatch(query, "title") : null;
+  const artistFts = artist ? buildFtsMatch(artist, "artist_name") : null;
+  if (titleFts && artistFts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.listeners
+         FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
+         WHERE tracks_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        `(${titleFts}) AND (${artistFts})`,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const fts = buildFtsMatch(query);
+  if (fts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.listeners
+         FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
+         WHERE tracks_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        fts,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const tokens = extractTokens(query);
+  const artistTokens = artist ? extractTokens(artist) : [];
+  return [...seen.values()]
+    .map((row) => ({
+      score: scoreTrack(row, queryKey, tokens, artistTokens),
+      item: {
+        recordingId: row.id,
+        title: row.title,
+        artistId: row.artist_id,
+        artistName: row.artist_name,
+        albumId: row.album_id,
+        albumTitle: row.album_title,
+        cover: row.cover,
+        durationMs: row.duration_ms,
+        listeners: row.listeners,
+      } satisfies SearchTrack,
+    }))
+    .sort((left, right) => right.score - left.score || right.item.listeners - left.item.listeners)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
+function toLegacyArtist(artist: SearchArtist) {
+  return {
+    id: artist.id,
+    name: artist.name,
+    sortName: artist.sortName,
+    type: artist.type,
+    disambiguation: artist.disambiguation,
+    genres: artist.genres,
+    aliases: artist.aliases,
+    images: artist.image ? [{ kind: "Poster", url: artist.image }] : [],
+    listeners: artist.listeners,
+  };
+}
+
+function toLegacyAlbum(album: SearchAlbum) {
+  return {
+    id: album.id,
+    title: album.title,
+    artistId: album.artistId,
+    artists: album.artistId || album.artistName ? [{ id: album.artistId ?? "", name: album.artistName }] : [],
+    type: album.type,
+    secondaryTypes: album.secondaryTypes,
+    releaseDate: album.releaseDate,
+    cover: album.cover,
+    images: album.cover ? [{ kind: "Cover", url: album.cover }] : [],
+    listeners: album.listeners,
+  };
+}
+
+const toUuid = (hex: string) =>
+  hex ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") : null;
+
+function lookupIds(db: DatabaseSync, keys: string[]) {
+  const rows = db
+    .prepare(
+      `SELECT key, lower(hex(recording)) AS recording, lower(hex(album)) AS album, lower(hex(artist)) AS artist
+       FROM ids WHERE key IN (${keys.map(() => "?").join(", ")})`,
+    )
+    .all(...keys) as RawRow[];
+  return Object.fromEntries(
+    rows.map((row) => [
+      asString(row.key),
+      {
+        recordingId: toUuid(asString(row.recording)),
+        albumId: toUuid(asString(row.album)),
+        artistId: toUuid(asString(row.artist)),
+      },
+    ]),
+  );
+}
+
+function cacheControlForDoc(key: string): string {
+  if (key === "_meta/status.json") return "no-store";
+  if (key === "v1/fresh-releases") return FRESH_CACHE_CONTROL;
+  if (key === "v1/pool-stats") return POOL_STATS_CACHE_CONTROL;
+  return DOC_CACHE_CONTROL;
+}
+
+function getDocByKey(db: DatabaseSync, key: string): DocRow | null {
+  const direct = db
+    .prepare("SELECT body, codec, etag FROM docs WHERE key = ?")
+    .get(key) as RawRow | undefined;
+  if (direct) {
+    const body = asBytes(direct.body);
+    if (body) {
+      return { body, codec: asNumber(direct.codec), etag: asString(direct.etag) };
+    }
+  }
+  const alias = db
+    .prepare("SELECT target FROM aliases WHERE alias = ?")
+    .get(key) as RawRow | undefined;
+  const target = asNullableString(alias?.target);
+  if (!target) return null;
+  const resolved = db
+    .prepare("SELECT body, codec, etag FROM docs WHERE key = ?")
+    .get(target) as RawRow | undefined;
+  const body = asBytes(resolved?.body);
+  if (!resolved || !body) return null;
+  return { body, codec: asNumber(resolved.codec), etag: asString(resolved.etag) };
+}
+
+function decodeDoc(row: DocRow, zdict: Buffer | null): Buffer {
+  const buf = Buffer.from(row.body.buffer, row.body.byteOffset, row.body.byteLength);
+  if (row.codec === CODEC_PLAIN) return buf;
+  if (row.codec === CODEC_GZIP) return gunzipSync(buf);
+  if (row.codec === CODEC_DEFLATE_DICT) {
+    if (!zdict) throw new Error("Missing zdict in docs.sqlite meta table");
+    return inflateRawSync(buf, { dictionary: zdict });
+  }
+  throw new Error(`Unsupported doc codec: ${row.codec}`);
+}
+
+class RateLimiter {
+  private readonly limit: number;
+  private readonly windowMs: number;
+  private readonly buckets = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(limit: number, windowMs = 60_000) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
+
+  allow(key: string, now = Date.now()): boolean {
+    if (this.limit <= 0) return true;
+    if (this.buckets.size > 10_000) {
+      for (const [entryKey, entry] of this.buckets) {
+        if (entry.resetAt <= now) this.buckets.delete(entryKey);
+      }
+    }
+    const current = this.buckets.get(key);
+    if (!current || current.resetAt <= now) {
+      this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
+      return true;
+    }
+    if (current.count >= this.limit) return false;
+    current.count += 1;
+    return true;
+  }
+}
+
+function clientIp(req: IncomingMessage): string {
+  const cfIp = req.headers["cf-connecting-ip"];
+  if (typeof cfIp === "string" && cfIp.trim()) return cfIp.trim();
+  const forwarded = req.headers["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0]?.trim() || "unknown";
+  }
+  return req.socket.remoteAddress ?? "unknown";
+}
+
+function etagMatches(header: string | string[] | undefined, etag: string): boolean {
+  if (typeof header !== "string") return false;
+  const quoted = `"${etag}"`;
+  return header
+    .split(",")
+    .map((part) => part.trim().replace(/^W\//, ""))
+    .some((part) => part === "*" || part === quoted);
+}
+
+function sendJson(
+  req: IncomingMessage,
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  cacheControl: string,
+  extraHeaders: Record<string, string> = {},
+) {
+  const payload = Buffer.from(JSON.stringify(body));
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(payload.byteLength),
+    "Cache-Control": cacheControl,
+    "Access-Control-Allow-Origin": "*",
+    ...extraHeaders,
+  });
+  res.end(req.method === "HEAD" ? undefined : payload);
+}
+
+function sendBuffer(
+  req: IncomingMessage,
+  res: ServerResponse,
+  status: number,
+  payload: Buffer,
+  cacheControl: string,
+  etag?: string,
+) {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(payload.byteLength),
+    "Cache-Control": cacheControl,
+    "Access-Control-Allow-Origin": "*",
+  };
+  if (etag) headers.ETag = `"${etag}"`;
+  res.writeHead(status, headers);
+  res.end(req.method === "HEAD" ? undefined : payload);
+}
+
+export interface HandlerOptions {
+  rateLimitPerMin?: number;
+}
+
+export function createHandler(getStores: () => Stores, options: HandlerOptions = {}) {
+  const limiter = new RateLimiter(options.rateLimitPerMin ?? 60);
+
+  return (req: IncomingMessage, res: ServerResponse) => {
+    const method = req.method ?? "GET";
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Max-Age": "86400",
+      });
+      res.end();
+      return;
+    }
+    if (method !== "GET" && method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Method not allowed");
+      return;
+    }
+
+    const rawUrl = req.url ?? "/";
+    let url: URL;
+    try {
+      url = new URL(rawUrl, "https://data.aurral.org");
+    } catch {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Bad request");
+      return;
+    }
+
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const stores = getStores();
+
+    if (path === "/_health") {
+      try {
+        stores.docs.prepare("SELECT 1").get();
+        stores.artists.prepare("SELECT 1").get();
+        stores.albums.prepare("SELECT 1").get();
+        stores.tracks.prepare("SELECT 1").get();
+        sendJson(req, res, 200, { ok: true }, "no-store");
+      } catch (error) {
+        sendJson(req, res, 503, { ok: false, error: error instanceof Error ? error.message : String(error) }, "no-store");
+      }
+      return;
+    }
+
+    if (path === "/v1/ids") {
+      const keys = [...new Set((url.searchParams.get("keys") ?? "").split(","))]
+        .filter((key) => ID_KEY.test(key))
+        .sort()
+        .slice(0, MAX_ID_KEYS);
+      if (keys.length === 0) {
+        sendJson(req, res, 200, { ids: {} }, "no-store");
+        return;
+      }
+      if (!limiter.allow(`ids:${clientIp(req)}`)) {
+        sendJson(req, res, 429, { error: "Too many requests" }, "no-store", { "Retry-After": "60" });
+        return;
+      }
+      sendJson(req, res, 200, { ids: lookupIds(stores.tracks, keys) }, SEARCH_CACHE_CONTROL);
+      return;
+    }
+
+    if (
+      path === "/v1/search" ||
+      path === "/v1/search/artist" ||
+      path === "/v1/search/album" ||
+      path === "/v1/search/track" ||
+      path === "/search/artist" ||
+      path === "/search/album"
+    ) {
+      const rawQuery = (url.searchParams.get("q") ?? url.searchParams.get("query") ?? "").trim();
+      const artist = (url.searchParams.get("artist") ?? "").trim();
+      const limit = parseLimit(url.searchParams.get("limit"));
+
+      if (!rawQuery) {
+        if (path === "/v1/search") sendJson(req, res, 200, { artists: [], albums: [], tracks: [] }, "no-store");
+        else if (path === "/v1/search/artist") sendJson(req, res, 200, { artists: [] }, "no-store");
+        else if (path === "/v1/search/album") sendJson(req, res, 200, { albums: [] }, "no-store");
+        else if (path === "/v1/search/track") sendJson(req, res, 200, { tracks: [] }, "no-store");
+        else sendJson(req, res, 200, [], "no-store");
+        return;
+      }
+
+      if (!limiter.allow(`search:${clientIp(req)}`)) {
+        sendJson(req, res, 429, { error: "Too many requests" }, "no-store", { "Retry-After": "60" });
+        return;
+      }
+
+      if (path === "/v1/search") {
+        sendJson(
+          req,
+          res,
+          200,
+          {
+            artists: searchArtists(stores.artists, rawQuery, limit),
+            albums: searchAlbums(stores.albums, rawQuery, limit),
+            tracks: searchTracks(stores.tracks, rawQuery, limit),
+          },
+          SEARCH_CACHE_CONTROL,
+        );
+      } else if (path === "/v1/search/artist") {
+        sendJson(req, res, 200, { artists: searchArtists(stores.artists, rawQuery, limit) }, SEARCH_CACHE_CONTROL);
+      } else if (path === "/v1/search/album") {
+        sendJson(req, res, 200, { albums: searchAlbums(stores.albums, rawQuery, limit, artist) }, SEARCH_CACHE_CONTROL);
+      } else if (path === "/v1/search/track") {
+        sendJson(req, res, 200, { tracks: searchTracks(stores.tracks, rawQuery, limit, artist) }, SEARCH_CACHE_CONTROL);
+      } else if (path === "/search/artist") {
+        sendJson(req, res, 200, searchArtists(stores.artists, rawQuery, limit).map(toLegacyArtist), SEARCH_CACHE_CONTROL);
+      } else {
+        sendJson(
+          req,
+          res,
+          200,
+          searchAlbums(stores.albums, rawQuery, limit, artist).map(toLegacyAlbum),
+          SEARCH_CACHE_CONTROL,
+        );
+      }
+      return;
+    }
+
+    if (path === "/_meta/status.json" || path.startsWith("/v1/")) {
+      const rawKey = path.slice(1);
+      let doc = getDocByKey(stores.docs, rawKey);
+      if (!doc) {
+        try {
+          const decoded = decodeURIComponent(rawKey);
+          if (decoded !== rawKey) doc = getDocByKey(stores.docs, decoded);
+        } catch {
+          // Malformed percent-encoding stays a 404.
+        }
+      }
+      const cacheControl = cacheControlForDoc(rawKey);
+      if (!doc) {
+        sendJson(
+          req,
+          res,
+          404,
+          { error: "Not found" },
+          rawKey === "_meta/status.json" ? "no-store" : NOT_FOUND_CACHE_CONTROL,
+        );
+        return;
+      }
+      if (doc.etag && etagMatches(req.headers["if-none-match"], doc.etag)) {
+        res.writeHead(304, {
+          ETag: `"${doc.etag}"`,
+          "Cache-Control": cacheControl,
+          "Access-Control-Allow-Origin": "*",
+        });
+        res.end();
+        return;
+      }
+      const payload = decodeDoc(doc, stores.zdict);
+      sendBuffer(req, res, 200, payload, cacheControl, doc.etag || undefined);
+      return;
+    }
+
+    sendJson(req, res, 404, { error: "Not found" }, NOT_FOUND_CACHE_CONTROL);
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const dataDir = process.env.DATA_DIR ?? "/data";
+  const host = process.env.HOST ?? "0.0.0.0";
+  const port = Number.parseInt(process.env.PORT ?? "8081", 10);
+  const rateLimitPerMin = Number.parseInt(process.env.RATE_LIMIT_PER_MIN ?? "60", 10);
+
+  let stores = openStores(dataDir);
+  const server = createServer(createHandler(() => stores, { rateLimitPerMin }));
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
+
+  process.on("SIGHUP", () => {
+    try {
+      const next = openStores(dataDir);
+      const prev = stores;
+      stores = next;
+      prev.close();
+      console.log("reloaded sqlite stores");
+    } catch (error) {
+      console.error("failed to reload sqlite stores:", error);
+    }
+  });
+
+  const shutdown = () => {
+    server.close(() => {
+      stores.close();
+      process.exit(0);
+    });
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+
+  server.listen(port, host, () => {
+    console.log(`aurral-data origin listening on ${host}:${port} (data=${dataDir})`);
+  });
+}

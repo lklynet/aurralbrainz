@@ -110,6 +110,17 @@ CREATE VIRTUAL TABLE artists_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 INSERT INTO artists_fts(artists_fts) VALUES('rebuild');
+CREATE TRIGGER artists_ai AFTER INSERT ON artists BEGIN
+    INSERT INTO artists_fts(rowid, name, aliases, folded) VALUES (new.rowid, new.name, new.aliases, new.folded);
+END;
+CREATE TRIGGER artists_ad AFTER DELETE ON artists BEGIN
+    INSERT INTO artists_fts(artists_fts, rowid, name, aliases, folded) VALUES ('delete', old.rowid, old.name, old.aliases, old.folded);
+END;
+CREATE TRIGGER artists_au AFTER UPDATE OF name, aliases, folded ON artists
+WHEN old.name IS NOT new.name OR old.aliases IS NOT new.aliases OR old.folded IS NOT new.folded BEGIN
+    INSERT INTO artists_fts(artists_fts, rowid, name, aliases, folded) VALUES ('delete', old.rowid, old.name, old.aliases, old.folded);
+    INSERT INTO artists_fts(rowid, name, aliases, folded) VALUES (new.rowid, new.name, new.aliases, new.folded);
+END;
 """
 
 ALBUMS_SCHEMA = """
@@ -140,6 +151,17 @@ CREATE VIRTUAL TABLE albums_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 INSERT INTO albums_fts(albums_fts) VALUES('rebuild');
+CREATE TRIGGER albums_ai AFTER INSERT ON albums BEGIN
+    INSERT INTO albums_fts(rowid, title, artist_name, folded) VALUES (new.rowid, new.title, new.artist_name, new.folded);
+END;
+CREATE TRIGGER albums_ad AFTER DELETE ON albums BEGIN
+    INSERT INTO albums_fts(albums_fts, rowid, title, artist_name, folded) VALUES ('delete', old.rowid, old.title, old.artist_name, old.folded);
+END;
+CREATE TRIGGER albums_au AFTER UPDATE OF title, artist_name, folded ON albums
+WHEN old.title IS NOT new.title OR old.artist_name IS NOT new.artist_name OR old.folded IS NOT new.folded BEGIN
+    INSERT INTO albums_fts(albums_fts, rowid, title, artist_name, folded) VALUES ('delete', old.rowid, old.title, old.artist_name, old.folded);
+    INSERT INTO albums_fts(rowid, title, artist_name, folded) VALUES (new.rowid, new.title, new.artist_name, new.folded);
+END;
 """
 
 TRACKS_SCHEMA = """
@@ -170,6 +192,17 @@ CREATE VIRTUAL TABLE tracks_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild');
+CREATE TRIGGER tracks_ai AFTER INSERT ON tracks BEGIN
+    INSERT INTO tracks_fts(rowid, title, artist_name, folded) VALUES (new.rowid, new.title, new.artist_name, new.folded);
+END;
+CREATE TRIGGER tracks_ad AFTER DELETE ON tracks BEGIN
+    INSERT INTO tracks_fts(tracks_fts, rowid, title, artist_name, folded) VALUES ('delete', old.rowid, old.title, old.artist_name, old.folded);
+END;
+CREATE TRIGGER tracks_au AFTER UPDATE OF title, artist_name, folded ON tracks
+WHEN old.title IS NOT new.title OR old.artist_name IS NOT new.artist_name OR old.folded IS NOT new.folded BEGIN
+    INSERT INTO tracks_fts(tracks_fts, rowid, title, artist_name, folded) VALUES ('delete', old.rowid, old.title, old.artist_name, old.folded);
+    INSERT INTO tracks_fts(rowid, title, artist_name, folded) VALUES (new.rowid, new.title, new.artist_name, new.folded);
+END;
 """
 
 
@@ -230,6 +263,8 @@ def build_artists_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
             log(f"search/artists: inserted {rowid}")
     log(f"search/artists: building indexes & FTS5 ({rowid} rows)")
     db.executescript(ARTISTS_INDEXES)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
     db.commit()
     db.close()
     log(f"search/artists: done ({out_path.stat().st_size / 1_048_576:.1f} MiB)")
@@ -294,6 +329,8 @@ def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
             log(f"search/albums: inserted {rowid}")
     log(f"search/albums: building indexes & FTS5 ({rowid} rows)")
     db.executescript(ALBUMS_INDEXES)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
     db.commit()
     db.close()
     log(f"search/albums: done ({out_path.stat().st_size / 1_048_576:.1f} MiB)")
@@ -355,6 +392,8 @@ def build_tracks_db(con: duckdb.DuckDBPyConnection, out_path: Path, min_listener
             log(f"search/tracks: inserted {rowid}")
     log(f"search/tracks: building indexes & FTS5 ({rowid} rows)")
     db.executescript(TRACKS_INDEXES)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
     db.commit()
     db.close()
     log(f"search/tracks: done ({out_path.stat().st_size / 1_048_576:.1f} MiB)")

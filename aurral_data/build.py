@@ -17,6 +17,15 @@ from urllib.parse import quote, unquote
 import duckdb
 
 from genres import export as export_genres, genre_artists
+from origin_sync import (
+    CODEC_PLAIN,
+    compress_doc,
+    load_zdict,
+    open_seed_docs_db,
+    origin_enabled,
+    push_delta,
+    write_docs_delta,
+)
 from songs import songs
 
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
@@ -49,6 +58,7 @@ FRESH_RELEASE_TYPES = ("Album", "EP", "Single")
 VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 UPLOAD_LIMIT = int(os.environ.get("UPLOAD_LIMIT", "100000"))
 UPLOAD_BATCH = 2000
+ORIGIN_DELTA_BATCH = int(os.environ.get("ORIGIN_DELTA_BATCH", "50000"))
 WRITE_PRICE_PER_MILLION = 4.50
 HELD_EXIT = 3
 ARTIST_IMAGE_RANK = {"poster": 0, "artist": 1, "thumb": 2, "fanart": 3, "background": 4, "banner": 8, "logo": 9}
@@ -460,15 +470,22 @@ def artist_pieces(con: duckdb.DuckDBPyConnection) -> None:
 class Publisher:
     def __init__(self, dry_run: bool):
         self.dry_run = dry_run
+        self.origin_seed_path = Path(os.environ["ORIGIN_SEED_DB"]) if os.environ.get("ORIGIN_SEED_DB") else None
+        self.use_origin = not dry_run and (self.origin_seed_path is not None or origin_enabled())
         self.state = sqlite3.connect(work / "published.db")
         self.state.execute("CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, hash TEXT NOT NULL)")
         self.local = threading.local()
-        self.pool = ThreadPoolExecutor(24, initializer=None if dry_run else self.connect)
+        self.pool = None if self.use_origin else ThreadPoolExecutor(24, initializer=None if dry_run else self.connect)
         self.pending: list[tuple[str, str, bytes, str]] = []
+        self.origin_docs: list[tuple[str, bytes, int, str]] = []
+        self.origin_aliases: list[tuple[str, str]] = []
+        self.origin_state: list[tuple[str, str]] = []
+        self.zdict = load_zdict(work, work / "build.duckdb") if self.use_origin else None
+        self.seed_db = open_seed_docs_db(self.origin_seed_path, self.zdict) if (self.origin_seed_path and self.zdict) else None
         self.uploaded = 0
         self.held = 0
-        self.streaming = dry_run or os.environ.get("ALLOW_BULK") == "1"
-        if not dry_run:
+        self.streaming = dry_run or self.use_origin or os.environ.get("ALLOW_BULK") == "1"
+        if not dry_run and not self.use_origin:
             import socket
             if not getattr(socket.getaddrinfo, "_aurral_locked", False):
                 orig_getaddrinfo = socket.getaddrinfo
@@ -493,13 +510,48 @@ class Publisher:
 
     @property
     def changed(self) -> int:
-        return self.uploaded + len(self.pending) + self.held
+        return self.uploaded + len(self.pending) + len(self.origin_docs) + self.held
 
     def add(self, path: str, document: dict, aliases: list[str] = (), cache_control: str = CACHE_CONTROL) -> None:
         raw = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
         digest = hashlib.sha1(raw).hexdigest()
+        canonical = f"{VERSION}/{path}"
+        alias_keys = [f"{VERSION}/{path.rsplit('/', 1)[0]}/{alias}" for alias in aliases if alias]
+
+        if self.use_origin:
+            if self.seed_db is not None:
+                body, codec = compress_doc(raw, self.zdict)
+                self.origin_docs.append((canonical, body, codec, digest))
+                for alias_key in alias_keys:
+                    self.origin_aliases.append((alias_key, canonical))
+                self.origin_state.append((canonical, digest))
+                for alias_key in alias_keys:
+                    self.origin_state.append((alias_key, digest))
+                if len(self.origin_docs) >= UPLOAD_BATCH:
+                    self.flush()
+                return
+
+            known_canonical = self.state.execute("SELECT hash FROM files WHERE key = ?", (canonical,)).fetchone()
+            canonical_changed = not (known_canonical and known_canonical[0] == digest)
+            changed_aliases: list[str] = []
+            for alias_key in alias_keys:
+                known = self.state.execute("SELECT hash FROM files WHERE key = ?", (alias_key,)).fetchone()
+                if not (known and known[0] == digest):
+                    changed_aliases.append(alias_key)
+
+            if canonical_changed:
+                body, codec = compress_doc(raw, self.zdict)
+                self.origin_docs.append((canonical, body, codec, digest))
+                self.origin_state.append((canonical, digest))
+            for alias_key in changed_aliases:
+                self.origin_aliases.append((alias_key, canonical))
+                self.origin_state.append((alias_key, digest))
+            if len(self.origin_docs) >= ORIGIN_DELTA_BATCH:
+                self.flush()
+            return
+
         body = None
-        for key in [f"{VERSION}/{path}", *(f"{VERSION}/{path.rsplit('/', 1)[0]}/{alias}" for alias in aliases)]:
+        for key in [canonical, *alias_keys]:
             known = self.state.execute("SELECT hash FROM files WHERE key = ?", (key,)).fetchone()
             if known and known[0] == digest:
                 continue
@@ -523,6 +575,10 @@ class Publisher:
             send_gotify("AurralBrainz upload held", message)
             raise SystemExit(HELD_EXIT)
         self.flush()
+        if self.seed_db is not None:
+            self.seed_db.commit()
+            self.seed_db.close()
+            self.seed_db = None
 
     def put(self, item: tuple[str, str, bytes, str]) -> None:
         key, _, body, cache_control = item
@@ -541,6 +597,33 @@ class Publisher:
                 time.sleep(min(300, 5 * 2 ** attempt))
 
     def flush(self) -> None:
+        if self.use_origin:
+            docs, self.origin_docs = self.origin_docs, []
+            aliases, self.origin_aliases = self.origin_aliases, []
+            state_rows, self.origin_state = self.origin_state, []
+            if not docs and not aliases:
+                return
+            if self.seed_db is not None:
+                if docs:
+                    self.seed_db.executemany("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)", docs)
+                if aliases:
+                    self.seed_db.executemany("INSERT OR REPLACE INTO aliases VALUES (?, ?)", aliases)
+                self.seed_db.commit()
+            else:
+                delta_path = work / "tmp" / f"delta-docs-{os.getpid()}-{int(time.time() * 1000)}.sqlite"
+                delta_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    write_docs_delta(delta_path, docs, aliases)
+                    push_delta("docs", delta_path)
+                finally:
+                    if delta_path.exists():
+                        delta_path.unlink()
+            if state_rows and os.environ.get("SKIP_STATE_UPDATE") != "1":
+                self.state.executemany("INSERT OR REPLACE INTO files VALUES (?, ?)", state_rows)
+                self.state.commit()
+            self.uploaded += len(docs) + len(aliases)
+            return
+
         pending, self.pending = self.pending, []
         for start in range(0, len(pending), UPLOAD_BATCH):
             batch = pending[start:start + UPLOAD_BATCH]
@@ -655,10 +738,12 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
         SELECT rg, list(recording::VARCHAR ORDER BY recording) AS tracks, md5(string_agg(recording::VARCHAR, ',' ORDER BY recording)) AS digest
         FROM candidates WHERE reach <= {POPULAR_TRACKS_MAX} GROUP BY rg
     """)
-    cursor = con.execute("""
+    full_publish = os.environ.get("FULL_PUBLISH") == "1" or publisher.seed_db is not None
+    where_clause = "" if full_publish else "WHERE d.dirty OR shown(d.listeners) IS DISTINCT FROM shown(s.listeners) OR d.tracks_digest IS DISTINCT FROM t.digest"
+    cursor = con.execute(f"""
         SELECT d.rg::VARCHAR, d.doc, d.aliases, shown(s.listeners), t.tracks
         FROM album_docs d LEFT JOIN album_stats s ON s.rg = d.rg LEFT JOIN piece_album_tracks t ON t.rg = d.rg
-        WHERE d.dirty OR shown(d.listeners) IS DISTINCT FROM shown(s.listeners) OR d.tracks_digest IS DISTINCT FROM t.digest
+        {where_clause}
     """)
     done: list[tuple[str, int]] = []
     while rows := cursor.fetchmany(5000):
@@ -674,8 +759,9 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
                     if track["recordingId"] in popular:
                         track["popular"] = True
             publisher.add(f"album/{rg}", document, aliases)
-            done.append((rg, listeners))
-        log(f"albums: {len(done)} written, {publisher.changed} changed")
+            if publisher.seed_db is None:
+                done.append((rg, listeners))
+        log(f"albums: {publisher.uploaded + len(publisher.origin_docs) + len(publisher.pending)} written, {publisher.changed} changed")
     publisher.finish("albums")
     log(f"albums: {publisher.uploaded} uploads")
     if not publisher.dry_run and done:
@@ -940,7 +1026,33 @@ def publish_status(state: str, started_at: int, error: str | None = None) -> Non
         "statsMonth": stats_month,
         "counts": counts,
     }
-    if os.environ.get("R2_ENDPOINT") and os.environ.get("R2_BUCKET"):
+    payload = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode()
+    if os.environ.get("ORIGIN_SEED_DB"):
+        seed_path = Path(os.environ["ORIGIN_SEED_DB"])
+        zdict = load_zdict(work, work / "build.duckdb")
+        sdb = open_seed_docs_db(seed_path, zdict)
+        sdb.execute(
+            "INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)",
+            ("_meta/status.json", payload, CODEC_PLAIN, hashlib.sha1(payload).hexdigest()),
+        )
+        sdb.commit()
+        sdb.close()
+        log(f"status: wrote _meta/status.json to {seed_path} ({state})")
+    elif origin_enabled():
+        delta_path = work / "tmp" / f"delta-status-{os.getpid()}.sqlite"
+        delta_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            write_docs_delta(
+                delta_path,
+                [("_meta/status.json", payload, CODEC_PLAIN, hashlib.sha1(payload).hexdigest())],
+                [],
+            )
+            push_delta("docs", delta_path)
+            log(f"status: pushed _meta/status.json to origin ({state})")
+        finally:
+            if delta_path.exists():
+                delta_path.unlink()
+    elif os.environ.get("R2_ENDPOINT") and os.environ.get("R2_BUCKET"):
         import boto3
         from botocore.config import Config
         s3 = boto3.client(
@@ -952,7 +1064,7 @@ def publish_status(state: str, started_at: int, error: str | None = None) -> Non
         s3.put_object(
             Bucket=os.environ["R2_BUCKET"],
             Key="_meta/status.json",
-            Body=json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode(),
+            Body=payload,
             ContentType="application/json; charset=utf-8",
             CacheControl="no-store",
         )
