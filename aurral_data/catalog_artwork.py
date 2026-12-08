@@ -111,7 +111,8 @@ def candidates(con, kind: str):
         return con.execute("""
             SELECT c.id::VARCHAR, c.doc FROM core c
             LEFT JOIN artist_stats s ON s.artist = c.id
-            WHERE c.image IS NULL AND contains(c.doc, 'deezer.com/')
+            WHERE (c.image IS NULL OR NOT contains(c.image, 'dzcdn.net/'))
+              AND contains(c.doc, 'deezer.com/')
             ORDER BY s.listeners DESC NULLS LAST, c.id
         """)
     return con.execute("""
@@ -137,7 +138,13 @@ def collect(con, db, kind, budget, lookup=fetch, pause=time.sleep):
             doc = json.loads(doc_text)
             saved = db.execute("SELECT images FROM enrichment WHERE mbid = ?", (mbid,)).fetchone()
             saved_images = json.loads(saved[0]) if saved else []
-            existing = next((image["Url"] for image in saved_images if image["CoverType"] == kind_label), None)
+            if kind == "artist":
+                existing = next(
+                    (image["Url"] for image in saved_images if isinstance(image.get("Url"), str) and "dzcdn.net/" in image["Url"]),
+                    None,
+                )
+            else:
+                existing = next((image["Url"] for image in saved_images if image["CoverType"] == kind_label), None)
             if existing:
                 updates.append((mbid, doc, existing))
                 continue
@@ -196,10 +203,11 @@ def apply(con, kind, updates):
     con.begin()
     try:
         for mbid, doc, url in updates:
-            doc.setdefault("images", []).append({"kind": "Artist" if kind == "artist" else "Front", "url": url})
             if kind == "artist":
+                doc["images"] = [{"kind": "Poster", "url": url}]
                 con.execute("UPDATE core SET image = ?, doc = ? WHERE id = ?", (url, json.dumps(doc), mbid))
             else:
+                doc.setdefault("images", []).append({"kind": "Front", "url": url})
                 doc["cover"] = url
                 con.execute("UPDATE summaries SET cover = ? WHERE rg = ?", (url, mbid))
                 con.execute("UPDATE album_docs SET doc = ?, dirty = true WHERE rg = ?", (json.dumps(doc), mbid))

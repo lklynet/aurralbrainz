@@ -202,9 +202,28 @@ def links(raw) -> list[dict]:
                    for l in raw or [] if clean(l.get("target"))), key=lambda l: (l["type"], l["target"]))
 
 
+def artist_image_source_rank(url: str) -> int:
+    if "dzcdn.net/" in url:
+        return 0
+    if "r2.theaudiodb.com/" in url:
+        return 1
+    if "wikimedia.org/" in url:
+        return 2
+    if "assets.fanart.tv/" in url:
+        return 3
+    return 4
+
+
 def best_artist_image(items: list[dict]) -> str | None:
-    ranked = sorted(enumerate(items), key=lambda p: (ARTIST_IMAGE_RANK.get(p[1]["kind"].lower(), 5), p[0]))
+    ranked = sorted(
+        enumerate(items),
+        key=lambda p: (artist_image_source_rank(p[1]["url"]), ARTIST_IMAGE_RANK.get(p[1]["kind"].lower(), 5), p[0]),
+    )
     return ranked[0][1]["url"] if ranked else None
+
+
+def single_artist_images(url: str | None) -> list[dict]:
+    return [{"kind": "Poster", "url": url}] if url else []
 
 
 def album_cover(items: list[dict]) -> str | None:
@@ -271,18 +290,18 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
     merged: list[str] = []
     count = 0
     for artist in records(artists_file):
-        artist_images = images(artist.get("images"))
+        artist_image = best_artist_image(images(artist.get("images")))
         core = {
             "id": artist["id"], "name": clean(artist.get("artistname")),
             "sortName": clean(artist.get("sortname") or artist.get("artistname")),
             "type": clean(artist.get("type")) or None, "status": clean(artist.get("status")) or None,
             "disambiguation": clean(artist.get("disambiguation")), "overview": clean(artist.get("overview")),
             "genres": clean_list(artist.get("genres")), "aliases": clean_list(artist.get("artistaliases")),
-            "images": artist_images, "links": links(artist.get("links")), "rating": rating(artist.get("rating")),
+            "images": single_artist_images(artist_image), "links": links(artist.get("links")), "rating": rating(artist.get("rating")),
             "oldIds": clean_list(artist.get("oldids")),
         }
         merged.extend(core["oldIds"])
-        out["core"].write({"id": artist["id"], "name": core["name"], "image": best_artist_image(artist_images),
+        out["core"].write({"id": artist["id"], "name": core["name"], "image": artist_image,
                            "genres": core["genres"], "doc": json.dumps(core, ensure_ascii=False)})
         for entry in [] if artist["id"] in PLACEHOLDER_ARTISTS else artist.get("Albums") or []:
             out["artist_albums"].write({"artist": artist["id"], "rg": entry["Id"]})
@@ -649,26 +668,32 @@ def publish_artists(publisher: Publisher, only: set[str] | None) -> None:
         if bucket < start_bucket:
             continue
         cursor = con.execute("""
-            WITH c AS (SELECT id, doc FROM core WHERE left(id::VARCHAR, 1) = ?),
+            WITH c AS (SELECT id, image, doc FROM core WHERE left(id::VARCHAR, 1) = ?),
                  s AS (SELECT artist, listeners FROM artist_stats WHERE left(artist::VARCHAR, 1) = ?),
                  a AS (SELECT artist, albums FROM piece_albums WHERE left(artist::VARCHAR, 1) = ?),
                  p AS (SELECT artist, appears FROM piece_appears WHERE left(artist::VARCHAR, 1) = ?),
                  t AS (SELECT artist, tracks FROM piece_tracks WHERE left(artist::VARCHAR, 1) = ?),
                  n AS (SELECT artist, "similar" FROM piece_similar WHERE left(artist::VARCHAR, 1) = ?)
-            SELECT c.id::VARCHAR, c.doc, shown(s.listeners), a.albums, p.appears, t.tracks, n."similar"
+            SELECT c.id::VARCHAR, c.image, c.doc, shown(s.listeners), a.albums, p.appears, t.tracks, n."similar"
             FROM c LEFT JOIN s ON s.artist = c.id LEFT JOIN a ON a.artist = c.id
             LEFT JOIN p ON p.artist = c.id LEFT JOIN t ON t.artist = c.id LEFT JOIN n ON n.artist = c.id
         """, [bucket] * 6)
         while rows := cursor.fetchmany(5000):
-            for mbid, doc, listeners, albums, appears, tracks, similar in rows:
+            for mbid, image, doc, listeners, albums, appears, tracks, similar in rows:
                 if only is not None and mbid not in only:
                     continue
                 document = json.loads(doc)
                 old_ids = document.pop("oldIds")
                 appears_on = [{**entry["album"], "artistId": entry["artistId"], "artistName": entry["artistName"]}
                               for entry in json.loads(appears or "[]")]
-                document.update(listeners=listeners, albums=json.loads(albums or "[]"), appearsOn=appears_on,
-                                topTracks=json.loads(tracks or "[]"), similar=json.loads(similar or "[]"))
+                document.update(
+                    images=single_artist_images(image),
+                    listeners=listeners,
+                    albums=json.loads(albums or "[]"),
+                    appearsOn=appears_on,
+                    topTracks=json.loads(tracks or "[]"),
+                    similar=json.loads(similar or "[]"),
+                )
                 publisher.add(f"artist/{mbid}", document, old_ids)
                 count += 1
             log(f"artists: {count} written, {publisher.changed} changed")
@@ -1010,6 +1035,34 @@ def normalize_wikimedia() -> None:
     log(f"normalize-wikimedia: updated {len(batch)} rows in build.duckdb")
 
 
+def collapse_artist_images() -> None:
+    db = Enrichment().db
+    saved_map: dict[str, list[dict]] = {}
+    for mbid, raw_images in db.execute("SELECT mbid, images FROM enrichment WHERE images != '[]'").fetchall():
+        parsed = images(json.loads(raw_images))
+        if parsed:
+            saved_map[mbid] = parsed
+    db.close()
+
+    con = connect()
+    rows = con.execute("SELECT id::VARCHAR, image, doc FROM core WHERE image IS NOT NULL").fetchall()
+    batch: list[tuple[str | None, str, str]] = []
+    for mbid, current_image, doc_text in rows:
+        doc = json.loads(doc_text)
+        candidates = list(doc.get("images") or []) + saved_map.get(mbid, [])
+        best = best_artist_image(candidates) or current_image
+        collapsed = single_artist_images(best)
+        if best != current_image or doc.get("images") != collapsed:
+            doc["images"] = collapsed
+            batch.append((best, json.dumps(doc, separators=(",", ":"), ensure_ascii=False), mbid))
+    if batch:
+        con.execute("CREATE OR REPLACE TEMP TABLE img_fix (image VARCHAR, doc VARCHAR, id UUID)")
+        con.executemany("INSERT INTO img_fix VALUES (?, ?, ?::UUID)", batch)
+        con.execute("UPDATE core SET image = img_fix.image, doc = img_fix.doc FROM img_fix WHERE core.id = img_fix.id")
+    con.close()
+    log(f"collapse-artist-images: updated {len(batch)} rows in build.duckdb")
+
+
 def send_gotify(title: str, message: str, priority: int = 8) -> None:
     url = os.environ.get("GOTIFY_URL", "").rstrip("/")
     token = os.environ.get("GOTIFY_TOKEN", "")
@@ -1160,6 +1213,8 @@ if __name__ == "__main__":
         backup_state()
     elif stage == "normalize-wikimedia":
         normalize_wikimedia()
+    elif stage == "collapse-artist-images":
+        collapse_artist_images()
     elif stage == "status":
         publish_status(
             sys.argv[2],

@@ -119,6 +119,17 @@ class BuildChurnTest(unittest.TestCase):
         self.assertEqual(requested, 0)
         self.assertEqual([row[0] for row in updates], [mbid(2)])
 
+    def test_best_artist_image_prefers_deezer_then_audiodb_wikimedia_fanart(self):
+        fanart = {"kind": "Poster", "url": "https://assets.fanart.tv/fanart/music/1.jpg"}
+        wiki = {"kind": "Poster", "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/1.jpg"}
+        audiodb = {"kind": "Thumb", "url": "https://r2.theaudiodb.com/images/media/artist/thumb/1.jpg"}
+        deezer = {"kind": "Artist", "url": "https://cdn-images.dzcdn.net/images/artist/abc/1000x1000.jpg"}
+
+        self.assertEqual(self.build.best_artist_image([fanart, wiki, audiodb, deezer]), deezer["url"])
+        self.assertEqual(self.build.best_artist_image([fanart, wiki, audiodb]), audiodb["url"])
+        self.assertEqual(self.build.best_artist_image([fanart, wiki]), wiki["url"])
+        self.assertEqual(self.build.best_artist_image([fanart]), fanart["url"])
+
     def test_shown_buckets_low_listener_counts(self):
         con = self.build.connect()
         try:
