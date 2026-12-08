@@ -949,20 +949,65 @@ def publish_pool_stats(publisher: Publisher) -> None:
 def backup_state() -> None:
     target = root / "state-backup"
     target.mkdir(exist_ok=True)
-    for name in ("published.db", "search-state.db", "ids.duckdb"):
+    for name in ("published.db", "search-state.db", "ids.duckdb", "zdict.bin"):
         if not (work / name).exists():
             continue
         part = target / f"{name}.part"
-        if name.endswith(".duckdb"):
-            shutil.copyfile(work / name, part)
-        else:
+        if name.endswith(".db"):
             source = sqlite3.connect(f"file:{work / name}?mode=ro", uri=True)
             copy = sqlite3.connect(part)
             source.backup(copy)
             copy.close()
             source.close()
+        else:
+            shutil.copyfile(work / name, part)
         part.replace(target / name)
         log(f"backup: {name} copied to {target}")
+
+
+def normalize_wikimedia() -> None:
+    db = Enrichment().db
+    rows = db.execute("SELECT mbid, images FROM enrichment WHERE images LIKE '%Special:FilePath%'").fetchall()
+    enrichment_updated = 0
+    for mbid, raw_images in rows:
+        items = json.loads(raw_images)
+        changed = False
+        for item in items:
+            url = item.get("Url")
+            if isinstance(url, str) and "Special:FilePath" in url:
+                direct = origin_url(url)
+                if direct and direct != url:
+                    item["Url"] = direct
+                    changed = True
+        if changed:
+            db.execute("UPDATE enrichment SET images = ? WHERE mbid = ?", (json.dumps(items, separators=(",", ":"), ensure_ascii=False), mbid))
+            enrichment_updated += 1
+    db.commit()
+    db.close()
+    log(f"normalize-wikimedia: updated {enrichment_updated} rows in enrichment.db")
+
+    con = connect()
+    core_rows = con.execute("SELECT id::VARCHAR, image, doc FROM core WHERE image LIKE '%Special:FilePath%' OR doc LIKE '%Special:FilePath%'").fetchall()
+    batch: list[tuple[str | None, str, str]] = []
+    for mbid, image, doc_text in core_rows:
+        new_image = origin_url(image) if isinstance(image, str) and "Special:FilePath" in image else image
+        doc = json.loads(doc_text)
+        doc_changed = False
+        for item in doc.get("images") or []:
+            url = item.get("url")
+            if isinstance(url, str) and "Special:FilePath" in url:
+                direct = origin_url(url)
+                if direct and direct != url:
+                    item["url"] = direct
+                    doc_changed = True
+        if new_image != image or doc_changed:
+            batch.append((new_image, json.dumps(doc, separators=(",", ":"), ensure_ascii=False), mbid))
+    if batch:
+        con.execute("CREATE OR REPLACE TEMP TABLE wm_fix (image VARCHAR, doc VARCHAR, id UUID)")
+        con.executemany("INSERT INTO wm_fix VALUES (?, ?, ?::UUID)", batch)
+        con.execute("UPDATE core SET image = wm_fix.image, doc = wm_fix.doc FROM wm_fix WHERE core.id = wm_fix.id")
+    con.close()
+    log(f"normalize-wikimedia: updated {len(batch)} rows in build.duckdb")
 
 
 def send_gotify(title: str, message: str, priority: int = 8) -> None:
@@ -1113,6 +1158,8 @@ if __name__ == "__main__":
         publish_pool_stats(Publisher(dry_run))
     elif stage == "backup":
         backup_state()
+    elif stage == "normalize-wikimedia":
+        normalize_wikimedia()
     elif stage == "status":
         publish_status(
             sys.argv[2],

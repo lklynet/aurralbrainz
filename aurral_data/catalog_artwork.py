@@ -16,6 +16,7 @@ APPLE_IMAGE = re.compile(r"(https://is\d+(?:-ssl)?\.mzstatic\.com/image/thumb/[^
 DEEZER_IMAGE = re.compile(r"https://[\w-]+\.dzcdn\.net/images/(?:artist|cover)/[0-9a-f]+/[^/?#]+")
 DAY = 24 * 60 * 60
 REQUEST_INTERVAL = 3.1
+PROVIDER_INTERVAL = {"deezer": 0.3, "apple": 3.1}
 
 
 @dataclass(frozen=True)
@@ -86,13 +87,23 @@ def artwork_url(source: Source, payload: dict) -> str | None:
 
 def fetch(source: Source) -> str | None:
     request = Request(source.endpoint, headers={"User-Agent": "aurral-data/1.0 (https://data.aurral.org)"})
-    try:
-        with urlopen(request, timeout=10) as response:
-            return artwork_url(source, json.load(response))
-    except HTTPError as error:
-        if error.code == 404:
-            return None
-        raise
+    for attempt in range(4):
+        try:
+            with urlopen(request, timeout=10) as response:
+                payload = json.load(response)
+            if source.provider == "deezer" and isinstance(payload, dict) and (payload.get("error") or {}).get("code") == 4:
+                if attempt < 3:
+                    time.sleep(2.0 * (2**attempt))
+                    continue
+            return artwork_url(source, payload)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(2.0 * (2**attempt))
+                continue
+            raise
+    return None
 
 
 def candidates(con, kind: str):
@@ -116,6 +127,7 @@ def collect(con, db, kind, budget, lookup=fetch, pause=time.sleep):
     updates = []
     unavailable = set()
     results = {}
+    last_request: dict[str, float] = {}
     now = int(time.time())
     remaining = budget
     kind_label = "Artist" if kind == "artist" else "Front"
@@ -145,8 +157,13 @@ def collect(con, db, kind, budget, lookup=fetch, pause=time.sleep):
                     if remaining == 0:
                         retry = 0
                         break
-                    if remaining < budget:
-                        pause(REQUEST_INTERVAL)
+                    interval = PROVIDER_INTERVAL.get(source.provider, REQUEST_INTERVAL)
+                    prev_ts = last_request.get(source.provider)
+                    if prev_ts is not None:
+                        wait = interval - (time.monotonic() - prev_ts)
+                        if wait > 0:
+                            pause(wait)
+                    last_request[source.provider] = time.monotonic()
                     remaining -= 1
                     try:
                         results[source] = lookup(source)
@@ -192,10 +209,10 @@ def apply(con, kind, updates):
         raise
 
 
-def run(limit: int):
+def run(limit: int, kinds: tuple[str, ...] = ("artist", "album")):
     with closing(Enrichment().db) as db, closing(connect()) as con:
         db.execute("CREATE TABLE IF NOT EXISTS catalog_artwork_checked (mbid TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)")
-        for kind in ("artist", "album"):
+        for kind in kinds:
             updates, requested = collect(con, db, kind, limit)
             apply(con, kind, updates)
             log(f"catalog artwork: added {len(updates)} {kind} images from {requested} requests")
@@ -204,7 +221,9 @@ def run(limit: int):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--kind", choices=("all", "artist", "album"), default="all")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit must be positive")
-    run(args.limit)
+    kinds = ("artist", "album") if args.kind == "all" else (args.kind,)
+    run(args.limit, kinds)

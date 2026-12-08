@@ -74,7 +74,7 @@ if [ -e state/stats-publish-pending ]; then
   export SEARCH_LIMIT=${SEARCH_LIMIT:-2500000}
 fi
 STEP="catalog_artwork"
-"$PY" "$REPO/aurral_data/catalog_artwork.py" --limit "${ARTWORK_LOOKUP_LIMIT:-50}"
+"$PY" "$REPO/aurral_data/catalog_artwork.py" --limit "${ARTWORK_LOOKUP_LIMIT:-500}"
 STEP="artists"
 "$PY" "$REPO/aurral_data/build.py" artists
 STEP="genres"
