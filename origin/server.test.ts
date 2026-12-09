@@ -446,6 +446,11 @@ describe("aurral-data origin server", () => {
       assert.equal(albumsOnly.filteredCount, 2);
       assert.deepEqual(albumsOnly.releases.map((r) => r.id), ["rg-3", "rg-1"]);
 
+      const popular = (await (await fetch(`${baseUrl}/v1/label/l-warp?sort=popular`)).json()) as {
+        releases: { id: string }[];
+      };
+      assert.deepEqual(popular.releases.map((r) => r.id), ["rg-1", "rg-2", "rg-3"]);
+
       const redirected = (await (await fetch(`${baseUrl}/v1/label/l-warp-old`)).json()) as { id: string };
       assert.equal(redirected.id, "l-warp");
     } finally {

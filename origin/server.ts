@@ -519,10 +519,17 @@ function searchLabels(db: DatabaseSync | null, query: string, limit: number): Se
 
 const LABEL_RELEASE_TYPES = new Set(["Album", "EP", "Single"]);
 
+const LABEL_SORT_CLAUSES: Record<string, string> = {
+  dateDesc: "(release_date IS NULL) ASC, release_date DESC, title ASC, album_id ASC",
+  dateAsc: "(release_date IS NULL) ASC, release_date ASC, title ASC, album_id ASC",
+  popular: "listeners DESC, (release_date IS NULL) ASC, release_date DESC, album_id ASC",
+  titleAsc: "title COLLATE NOCASE ASC, (release_date IS NULL) ASC, release_date DESC, album_id ASC",
+};
+
 function getLabelDetail(
   db: DatabaseSync | null,
   rawId: string,
-  options: { limit: number; offset: number; type: string | null },
+  options: { limit: number; offset: number; type: string | null; sort: string | null },
 ): LabelDetail | null {
   if (!db) return null;
   let id = rawId.trim().toLowerCase();
@@ -561,6 +568,7 @@ function getLabelDetail(
   ) as RawRow | undefined;
   const filteredCount = asNumber(countRow?.n);
 
+  const orderBy = (options.sort && LABEL_SORT_CLAUSES[options.sort]) || LABEL_SORT_CLAUSES.dateDesc;
   const releaseRows = (
     typeFilter
       ? db
@@ -568,7 +576,7 @@ function getLabelDetail(
             `SELECT album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
              FROM label_releases
              WHERE label_id = ? AND type = ?
-             ORDER BY (release_date IS NULL) ASC, release_date DESC, title ASC, album_id ASC
+             ORDER BY ${orderBy}
              LIMIT ? OFFSET ?`,
           )
           .all(id, typeFilter, options.limit, options.offset)
@@ -577,7 +585,7 @@ function getLabelDetail(
             `SELECT album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
              FROM label_releases
              WHERE label_id = ?
-             ORDER BY (release_date IS NULL) ASC, release_date DESC, title ASC, album_id ASC
+             ORDER BY ${orderBy}
              LIMIT ? OFFSET ?`,
           )
           .all(id, options.limit, options.offset)
@@ -1150,7 +1158,8 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
       const rawOffset = Number.parseInt(url.searchParams.get("offset") ?? "0", 10);
       const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
       const type = (url.searchParams.get("type") ?? "").trim() || null;
-      const detail = getLabelDetail(stores.labels, labelId, { limit, offset, type });
+      const sort = (url.searchParams.get("sort") ?? "").trim() || null;
+      const detail = getLabelDetail(stores.labels, labelId, { limit, offset, type, sort });
       if (!detail) {
         sendJson(req, res, 404, { error: "Not found" }, NOT_FOUND_CACHE_CONTROL);
         return;
