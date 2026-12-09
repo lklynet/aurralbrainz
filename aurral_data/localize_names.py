@@ -6,6 +6,7 @@ from pathlib import Path
 
 import asyncpg
 
+import build
 from build import LATIN_RE, clean, clean_list, connect, log, preferred_name
 
 DSN = os.environ.get("MUSICBRAINZ_DSN", "postgresql://musicbrainz:musicbrainz@127.0.0.1:5432/musicbrainz_db")
@@ -91,17 +92,25 @@ async def fetch_pg_localization(non_latin_recordings: list[str]) -> tuple[
         await db.close()
 
 
+def temp_jsonl() -> Path:
+    tmp_dir = build.work / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(suffix=".jsonl", dir=str(tmp_dir))
+    os.close(fd)
+    return Path(path)
+
+
 def write_alias_table(con, table: str, key_col: str, mapping: dict[str, list[str]]) -> int:
     rows = [(k, v) for k, v in mapping.items() if v]
     if not rows:
         con.execute(f"CREATE OR REPLACE TABLE {table} ({key_col} UUID, aliases VARCHAR[])")
         return 0
-    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-        for key, aliases in rows:
-            tmp.write(json.dumps({key_col: key, "aliases": aliases}, separators=(",", ":"), ensure_ascii=False))
-            tmp.write("\n")
+    tmp_path = temp_jsonl()
     try:
+        with tmp_path.open("w") as tmp:
+            for key, aliases in rows:
+                tmp.write(json.dumps({key_col: key, "aliases": aliases}, separators=(",", ":"), ensure_ascii=False))
+                tmp.write("\n")
         cols = f"{{'{key_col}': 'UUID', 'aliases': 'VARCHAR[]'}}"
         con.execute(
             f"CREATE OR REPLACE TABLE {table} AS "
@@ -239,14 +248,37 @@ def apply_localization(
     rec_alias_count = write_alias_table(con, "recording_aliases", "recording", rec_aliases)
     log(f"localize: recording_aliases has {rec_alias_count} rows")
 
+    non_latin_alias_recs = {
+        rec for rec, aliases in rec_aliases.items()
+        if any(not LATIN_RE.search(a) for a in aliases)
+    }
+    rg_aliases.clear()
+    rec_aliases.clear()
+    existing_album_aliases.clear()
+    existing_rec_aliases.clear()
+
     rec_resolved: dict[str, str] = {}
-    for rec, title in con.execute("""
-        SELECT DISTINCT r.recording::VARCHAR, r.title
-        FROM recordings r
-        JOIN recording_aliases ra ON ra.recording = r.recording
-        WHERE regexp_matches(r.title, '[A-Za-z\\x{00C0}-\\x{024F}\\x{1E00}-\\x{1EFF}]')
-    """).fetchall():
-        rec_resolved[rec] = title
+    if non_latin_alias_recs:
+        nl_path = temp_jsonl()
+        try:
+            with nl_path.open("w") as tmp:
+                for rec in non_latin_alias_recs:
+                    tmp.write(f'{{"recording":"{rec}"}}\n')
+            con.execute(
+                f"CREATE OR REPLACE TEMP TABLE nl_recs AS "
+                f"SELECT recording FROM read_json('{nl_path}', format='newline_delimited', columns={{'recording': 'UUID'}})"
+            )
+        finally:
+            if nl_path.exists():
+                nl_path.unlink()
+        for rec, title in con.execute("""
+            SELECT DISTINCT r.recording::VARCHAR, r.title
+            FROM recordings r
+            JOIN nl_recs n ON n.recording = r.recording
+            WHERE regexp_matches(r.title, '[A-Za-z\\x{00C0}-\\x{024F}\\x{1E00}-\\x{1EFF}]')
+        """).fetchall():
+            rec_resolved[rec] = title
+        con.execute("DROP TABLE nl_recs")
 
     affected_rgs: set[str] = set(localized_rgs)
     if localized_artists:
@@ -265,11 +297,11 @@ def apply_localization(
     target_recs = changed_recs | set(rec_en) | set(rec_latin) | set(rec_resolved)
     if target_recs:
         con.execute("CREATE OR REPLACE TEMP TABLE loc_recs (recording UUID)")
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
-            tmp_recs_path = Path(tmp.name)
-            for rec in target_recs:
-                tmp.write(f'{{"recording":"{rec}"}}\n')
+        tmp_recs_path = temp_jsonl()
         try:
+            with tmp_recs_path.open("w") as tmp:
+                for rec in target_recs:
+                    tmp.write(f'{{"recording":"{rec}"}}\n')
             con.execute(
                 f"INSERT INTO loc_recs SELECT recording FROM read_json('{tmp_recs_path}', "
                 "format='newline_delimited', columns={'recording': 'UUID'})"
@@ -286,12 +318,12 @@ def apply_localization(
     log(f"localize: scanning {len(affected_rgs)} candidate album_docs in one pass")
     docs_updated = 0
     if affected_rgs:
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
-            rgs_path = Path(tmp.name)
-            for rg in affected_rgs:
-                tmp.write(f'{{"rg":"{rg}"}}\n')
+        rgs_path = temp_jsonl()
         con.execute("CREATE OR REPLACE TEMP TABLE target_rgs (rg UUID)")
         try:
+            with rgs_path.open("w") as tmp:
+                for rg in affected_rgs:
+                    tmp.write(f'{{"rg":"{rg}"}}\n')
             con.execute(
                 f"INSERT INTO target_rgs SELECT rg FROM read_json('{rgs_path}', "
                 "format='newline_delimited', columns={'rg': 'UUID'})"
@@ -300,8 +332,8 @@ def apply_localization(
             if rgs_path.exists():
                 rgs_path.unlink()
 
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as out_file:
-            upd_path = Path(out_file.name)
+        upd_path = temp_jsonl()
+        with upd_path.open("w") as out_file:
             cursor = con.execute("""
                 SELECT d.rg::VARCHAR, d.doc
                 FROM album_docs d
