@@ -1,0 +1,1 @@
+SELECT gid FROM label;

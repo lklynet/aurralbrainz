@@ -9,10 +9,11 @@ import urllib.request
 from pathlib import Path
 
 from build import HELD_EXIT, send_gotify
-from origin_sync import origin_enabled, push_delta, write_search_delta
+from origin_sync import origin_enabled, push_delta, write_labels_delta, write_search_delta
 from search_index import (
     ALBUMS_SCHEMA,
     ARTISTS_SCHEMA,
+    LABELS_SCHEMA,
     MAX_ALIASES,
     MAX_GENRES,
     TRACK_MIN_LISTENERS,
@@ -21,9 +22,12 @@ from search_index import (
     connect_duckdb,
     fold_key,
     folded_tokens,
+    label_releases_query,
+    labels_query,
     log,
     parse_json_aliases,
     search_folded,
+    table_exists,
     tracks_query,
 )
 
@@ -122,6 +126,36 @@ CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
     artist_name,
     folded,
     content='tracks',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+""",
+    },
+    "labels": {
+        "env_id": "D1_LABELS_ID",
+        "schema": LABELS_SCHEMA,
+        "columns": (
+            "rowid",
+            "id",
+            "name",
+            "name_key",
+            "type",
+            "country",
+            "disambiguation",
+            "aliases",
+            "links",
+            "folded",
+            "release_count",
+            "listeners",
+        ),
+        "fts_cols": ("name", "aliases", "folded"),
+        "index_sql": "CREATE INDEX IF NOT EXISTS idx_labels_name_key ON labels(name_key, rowid);",
+        "fts_sql": """
+CREATE VIRTUAL TABLE IF NOT EXISTS labels_fts USING fts5(
+    name,
+    aliases,
+    folded,
+    content='labels',
     content_rowid='rowid',
     tokenize='unicode61 remove_diacritics 2'
 );
@@ -494,7 +528,109 @@ def iter_duckdb_rows(con, kind: str):
                 )
 
 
+def sync_labels(dry_run: bool = False) -> None:
+    if not origin_enabled():
+        return
+    con = connect_duckdb()
+    try:
+        if not table_exists(con, "labels"):
+            log("sync/labels: labels table not present in build.duckdb, skipping")
+            return
+        state = open_state()
+        try:
+            existing = {
+                entity_id: (rowid, digest)
+                for entity_id, rowid, digest in state.execute("SELECT id, rowid, hash FROM labels").fetchall()
+            }
+            next_rowid = (state.execute("SELECT coalesce(max(rowid), 0) FROM labels").fetchone()[0]) + 1
+            upserts: list[tuple] = []
+            state_updates: list[tuple[str, int, str]] = []
+            touched_ids: list[str] = []
+            redirects: list[tuple[str, str]] = []
+
+            cursor = con.execute(labels_query())
+            while rows := cursor.fetchmany(25_000):
+                for lid, name, ltype, country, disambig, aliases_raw, links_raw, release_count, listeners, releases_digest, old_ids in rows:
+                    aliases_list = [a for a in (aliases_raw or []) if isinstance(a, str) and a.strip()][:MAX_ALIASES]
+                    row = (
+                        lid,
+                        name,
+                        fold_key(name),
+                        ltype,
+                        country,
+                        disambig or "",
+                        json.dumps(aliases_list, separators=(",", ":"), ensure_ascii=False),
+                        links_raw if isinstance(links_raw, str) else "[]",
+                        search_folded((name,), ((name, aliases_list),)),
+                        int(release_count or 0),
+                        int(listeners or 0),
+                    )
+                    prev = existing.pop(lid, None)
+                    digest = row_hash((*row, releases_digest, sorted(old_ids or [])))
+                    if prev is not None and prev[1] == digest:
+                        continue
+                    rowid = prev[0] if prev is not None else next_rowid
+                    if prev is None:
+                        next_rowid += 1
+                    upserts.append(row)
+                    touched_ids.append(lid)
+                    state_updates.append((lid, rowid, digest))
+                    for old_id in old_ids or []:
+                        if isinstance(old_id, str) and old_id.strip() and old_id != lid:
+                            redirects.append((old_id.strip(), lid))
+
+            deleted = list(existing.keys())
+            changed = len(upserts) + len(deleted)
+            log(f"sync/labels: {len(upserts)} upserts, {len(deleted)} deletes")
+            if dry_run or not changed:
+                return
+
+            releases: list[tuple] = []
+            if touched_ids:
+                con.execute("CREATE OR REPLACE TEMP TABLE touched_labels (label UUID)")
+                con.executemany("INSERT INTO touched_labels VALUES (?)", [(lid,) for lid in touched_ids])
+                rel_cursor = con.execute(label_releases_query("AND lr.label IN (SELECT label FROM touched_labels)"))
+                while rel_rows := rel_cursor.fetchmany(25_000):
+                    for label_id, album_id, cat, title, artist_id, artist_name, album_type, sec_types, rel_date, cover, listeners in rel_rows:
+                        releases.append((
+                            label_id,
+                            album_id,
+                            cat,
+                            title,
+                            artist_id,
+                            artist_name,
+                            album_type,
+                            json.dumps(sec_types or [], separators=(",", ":"), ensure_ascii=False),
+                            rel_date,
+                            cover,
+                            int(listeners or 0),
+                        ))
+
+            cols = tuple(c for c in TABLES["labels"]["columns"] if c != "rowid")
+            delta_path = work / "tmp" / f"delta-search-labels-{os.getpid()}.sqlite"
+            delta_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                write_labels_delta(delta_path, cols, upserts, deleted, releases, redirects)
+                push_delta("labels", delta_path)
+            finally:
+                if delta_path.exists():
+                    delta_path.unlink()
+            if state_updates:
+                state.executemany("INSERT OR REPLACE INTO labels VALUES (?, ?, ?)", state_updates)
+            if deleted:
+                state.executemany("DELETE FROM labels WHERE id = ?", [(eid,) for eid in deleted])
+            state.commit()
+            log("sync/labels: pushed to origin")
+        finally:
+            state.close()
+    finally:
+        con.close()
+
+
 def sync(kind: str, bulk: bool = False, dry_run: bool = False) -> None:
+    if kind == "labels":
+        sync_labels(dry_run=dry_run)
+        return
     state = open_state()
     try:
         existing = {

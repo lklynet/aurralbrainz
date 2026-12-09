@@ -47,8 +47,9 @@ since=$(cat state/watermark)
 watermark=$("$PY" "$REPO/aurral_data/export.py" watermark)
 "$PY" "$REPO/aurral_data/export.py" artist since "$since" > exports/artists.jsonl
 "$PY" "$REPO/aurral_data/export.py" album since "$since" > exports/albums.jsonl
+"$PY" "$REPO/aurral_data/export.py" label since "$since" > exports/labels.jsonl
 STEP="ingest"
-"$PY" "$REPO/aurral_data/build.py" ingest exports/artists.jsonl exports/albums.jsonl
+"$PY" "$REPO/aurral_data/build.py" ingest exports/artists.jsonl exports/albums.jsonl exports/labels.jsonl
 STEP="wikidata_images"
 "$PY" "$REPO/aurral_data/wikidata_images.py"
 month=$(date -u +%Y-%m)

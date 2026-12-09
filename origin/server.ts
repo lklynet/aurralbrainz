@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
@@ -66,6 +67,20 @@ type TrackRow = {
   listeners: number;
 };
 
+type LabelRow = {
+  id: string;
+  name: string;
+  name_key: string;
+  type: string | null;
+  country: string | null;
+  disambiguation: string;
+  aliases: string;
+  links: string;
+  folded: string;
+  release_count: number;
+  listeners: number;
+};
+
 type SearchArtist = {
   id: string;
   name: string;
@@ -102,6 +117,43 @@ type SearchTrack = {
   listeners: number;
 };
 
+type LabelLink = {
+  type: string;
+  target: string;
+};
+
+type SearchLabel = {
+  id: string;
+  name: string;
+  type: string | null;
+  country: string | null;
+  disambiguation: string;
+  aliases: string[];
+  releaseCount: number;
+  listeners: number;
+};
+
+type LabelRelease = {
+  id: string;
+  title: string;
+  artistId: string | null;
+  artistName: string;
+  type: string;
+  secondaryTypes: string[];
+  releaseDate: string | null;
+  cover: string | null;
+  catalogNumber: string | null;
+  listeners: number;
+};
+
+type LabelDetail = SearchLabel & {
+  links: LabelLink[];
+  filteredCount: number;
+  offset: number;
+  limit: number;
+  releases: LabelRelease[];
+};
+
 type DocRow = {
   body: Uint8Array;
   codec: number;
@@ -113,6 +165,7 @@ export interface Stores {
   artists: DatabaseSync;
   albums: DatabaseSync;
   tracks: DatabaseSync;
+  labels: DatabaseSync | null;
   zdict: Buffer | null;
   close(): void;
 }
@@ -148,6 +201,8 @@ export function openStores(dataDir: string): Stores {
   const artists = openReadOnly(join(dataDir, "artists.sqlite"));
   const albums = openReadOnly(join(dataDir, "albums.sqlite"));
   const tracks = openReadOnly(join(dataDir, "tracks.sqlite"));
+  const labelsPath = join(dataDir, "labels.sqlite");
+  const labels = existsSync(labelsPath) ? openReadOnly(labelsPath) : null;
 
   let zdict: Buffer | null = null;
   try {
@@ -165,12 +220,14 @@ export function openStores(dataDir: string): Stores {
     artists,
     albums,
     tracks,
+    labels,
     zdict,
     close() {
       docs.close();
       artists.close();
       albums.close();
       tracks.close();
+      labels?.close();
     },
   };
 }
@@ -359,6 +416,199 @@ function toTrackRow(raw: RawRow): TrackRow {
     duration_ms: asNullableNumber(raw.duration_ms),
     folded: asString(raw.folded),
     listeners: asNumber(raw.listeners),
+  };
+}
+
+function toLabelRow(raw: RawRow): LabelRow {
+  return {
+    id: asString(raw.id),
+    name: asString(raw.name),
+    name_key: asString(raw.name_key),
+    type: asNullableString(raw.type),
+    country: asNullableString(raw.country),
+    disambiguation: asString(raw.disambiguation),
+    aliases: asString(raw.aliases, "[]"),
+    links: asString(raw.links, "[]"),
+    folded: asString(raw.folded),
+    release_count: asNumber(raw.release_count),
+    listeners: asNumber(raw.listeners),
+  };
+}
+
+function parseLinks(raw: string): LabelLink[] {
+  if (!raw || raw === "[]") return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: LabelLink[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === "object") {
+        const record = item as Record<string, unknown>;
+        if (typeof record.type === "string" && typeof record.target === "string") {
+          out.push({ type: record.type, target: record.target });
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function searchLabels(db: DatabaseSync | null, query: string, limit: number): SearchLabel[] {
+  if (!db) return [];
+  const queryKey = foldKey(query);
+  if (!queryKey) return [];
+  const fts = buildFtsMatch(query);
+  const seen = new Map<string, LabelRow>();
+
+  const addRows = (rows: RawRow[]) => {
+    for (const raw of rows) {
+      const row = toLabelRow(raw);
+      if (row.id && !seen.has(row.id)) seen.set(row.id, row);
+    }
+  };
+
+  addRows(
+    db
+      .prepare(
+        `SELECT id, name, name_key, type, country, disambiguation, aliases, links, folded, release_count, listeners
+         FROM labels WHERE name_key = ? ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(queryKey, EXACT_WINDOW) as RawRow[],
+  );
+
+  if (fts) {
+    addRows(
+      runFts(
+        db,
+        `SELECT l.id, l.name, l.name_key, l.type, l.country, l.disambiguation, l.aliases, l.links, l.folded, l.release_count, l.listeners
+         FROM labels_fts f JOIN labels l ON l.rowid = f.rowid
+         WHERE labels_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
+        fts,
+        FTS_WINDOW,
+      ),
+    );
+  }
+
+  const tokens = extractTokens(query);
+  return [...seen.values()]
+    .map((row) => {
+      const aliases = parseJsonArray(row.aliases);
+      let score = popScore(row.listeners) + Math.log10(Math.max(0, row.release_count) + 1);
+      if (row.name_key === queryKey) score += 20;
+      else if (withoutLeadingThe(row.name_key) === withoutLeadingThe(queryKey)) score += 16;
+      else if (row.name_key.startsWith(queryKey)) score += 10;
+      else if (aliases.some((alias) => foldKey(alias) === queryKey)) score += 14;
+      else if (allTokensIn(tokens, row.name)) score += 6;
+      return { row, aliases, score };
+    })
+    .sort((a, b) => b.score - a.score || b.row.listeners - a.row.listeners || b.row.release_count - a.row.release_count)
+    .slice(0, limit)
+    .map(({ row, aliases }) => ({
+      id: row.id,
+      name: row.name,
+      type: row.type,
+      country: row.country,
+      disambiguation: row.disambiguation,
+      aliases,
+      releaseCount: row.release_count,
+      listeners: row.listeners,
+    }));
+}
+
+const LABEL_RELEASE_TYPES = new Set(["Album", "EP", "Single"]);
+
+function getLabelDetail(
+  db: DatabaseSync | null,
+  rawId: string,
+  options: { limit: number; offset: number; type: string | null },
+): LabelDetail | null {
+  if (!db) return null;
+  let id = rawId.trim().toLowerCase();
+  if (!id) return null;
+
+  let raw = db
+    .prepare(
+      `SELECT id, name, name_key, type, country, disambiguation, aliases, links, folded, release_count, listeners
+       FROM labels WHERE id = ?`,
+    )
+    .get(id) as RawRow | undefined;
+
+  if (!raw) {
+    const redirect = db
+      .prepare("SELECT label_id FROM label_redirects WHERE old_id = ?")
+      .get(id) as RawRow | undefined;
+    const targetId = asString(redirect?.label_id);
+    if (!targetId) return null;
+    id = targetId;
+    raw = db
+      .prepare(
+        `SELECT id, name, name_key, type, country, disambiguation, aliases, links, folded, release_count, listeners
+         FROM labels WHERE id = ?`,
+      )
+      .get(id) as RawRow | undefined;
+    if (!raw) return null;
+  }
+
+  const label = toLabelRow(raw);
+  const typeFilter = options.type && LABEL_RELEASE_TYPES.has(options.type) ? options.type : null;
+
+  const countRow = (
+    typeFilter
+      ? db.prepare("SELECT count(*) AS n FROM label_releases WHERE label_id = ? AND type = ?").get(id, typeFilter)
+      : db.prepare("SELECT count(*) AS n FROM label_releases WHERE label_id = ?").get(id)
+  ) as RawRow | undefined;
+  const filteredCount = asNumber(countRow?.n);
+
+  const releaseRows = (
+    typeFilter
+      ? db
+          .prepare(
+            `SELECT album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
+             FROM label_releases
+             WHERE label_id = ? AND type = ?
+             ORDER BY (release_date IS NULL) ASC, release_date DESC, title ASC, album_id ASC
+             LIMIT ? OFFSET ?`,
+          )
+          .all(id, typeFilter, options.limit, options.offset)
+      : db
+          .prepare(
+            `SELECT album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
+             FROM label_releases
+             WHERE label_id = ?
+             ORDER BY (release_date IS NULL) ASC, release_date DESC, title ASC, album_id ASC
+             LIMIT ? OFFSET ?`,
+          )
+          .all(id, options.limit, options.offset)
+  ) as RawRow[];
+
+  const releases: LabelRelease[] = releaseRows.map((row) => ({
+    id: asString(row.album_id),
+    title: asString(row.title),
+    artistId: asNullableString(row.artist_id),
+    artistName: asString(row.artist_name),
+    type: asString(row.type, "Album"),
+    secondaryTypes: parseJsonArray(asString(row.secondary_types, "[]")),
+    releaseDate: asNullableString(row.release_date),
+    cover: asNullableString(row.cover),
+    catalogNumber: asNullableString(row.catalog_number),
+    listeners: asNumber(row.listeners),
+  }));
+
+  return {
+    id: label.id,
+    name: label.name,
+    type: label.type,
+    country: label.country,
+    disambiguation: label.disambiguation,
+    aliases: parseJsonArray(label.aliases),
+    links: parseLinks(label.links),
+    releaseCount: label.release_count,
+    filteredCount,
+    offset: options.offset,
+    limit: options.limit,
+    releases,
   };
 }
 
@@ -836,6 +1086,7 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
       path === "/v1/search/artist" ||
       path === "/v1/search/album" ||
       path === "/v1/search/track" ||
+      path === "/v1/search/label" ||
       path === "/search/artist" ||
       path === "/search/album"
     ) {
@@ -848,6 +1099,7 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         else if (path === "/v1/search/artist") sendJson(req, res, 200, { artists: [] }, "no-store");
         else if (path === "/v1/search/album") sendJson(req, res, 200, { albums: [] }, "no-store");
         else if (path === "/v1/search/track") sendJson(req, res, 200, { tracks: [] }, "no-store");
+        else if (path === "/v1/search/label") sendJson(req, res, 200, { labels: [] }, "no-store");
         else sendJson(req, res, 200, [], "no-store");
         return;
       }
@@ -875,6 +1127,8 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         sendJson(req, res, 200, { albums: searchAlbums(stores.albums, rawQuery, limit, artist) }, SEARCH_CACHE_CONTROL);
       } else if (path === "/v1/search/track") {
         sendJson(req, res, 200, { tracks: searchTracks(stores.tracks, rawQuery, limit, artist) }, SEARCH_CACHE_CONTROL);
+      } else if (path === "/v1/search/label") {
+        sendJson(req, res, 200, { labels: searchLabels(stores.labels, rawQuery, limit) }, SEARCH_CACHE_CONTROL);
       } else if (path === "/search/artist") {
         sendJson(req, res, 200, searchArtists(stores.artists, rawQuery, limit).map(toLegacyArtist), SEARCH_CACHE_CONTROL);
       } else {
@@ -886,6 +1140,22 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
           SEARCH_CACHE_CONTROL,
         );
       }
+      return;
+    }
+
+    if (path.startsWith("/v1/label/")) {
+      const labelId = path.slice("/v1/label/".length).trim();
+      const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 100;
+      const rawOffset = Number.parseInt(url.searchParams.get("offset") ?? "0", 10);
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+      const type = (url.searchParams.get("type") ?? "").trim() || null;
+      const detail = getLabelDetail(stores.labels, labelId, { limit, offset, type });
+      if (!detail) {
+        sendJson(req, res, 404, { error: "Not found" }, NOT_FOUND_CACHE_CONTROL);
+        return;
+      }
+      sendJson(req, res, 200, detail, DOC_CACHE_CONTROL);
       return;
     }
 

@@ -166,6 +166,53 @@ def write_search_delta(
     db.close()
 
 
+def write_labels_delta(
+    path: Path,
+    cols: tuple[str, ...],
+    upserts: list[tuple],
+    deletes: list[str],
+    releases: list[tuple],
+    redirects: list[tuple[str, str]],
+) -> None:
+    if path.exists():
+        path.unlink()
+    db = sqlite3.connect(str(path))
+    db.execute("PRAGMA journal_mode=OFF")
+    db.execute("PRAGMA synchronous=OFF")
+    col_defs = ", ".join(cols)
+    placeholders = ", ".join("?" for _ in cols)
+    db.execute(f"CREATE TABLE upserts ({col_defs})")
+    db.execute("CREATE TABLE deletes (id TEXT)")
+    db.execute(
+        """
+        CREATE TABLE label_releases (
+            label_id TEXT NOT NULL,
+            album_id TEXT NOT NULL,
+            catalog_number TEXT,
+            title TEXT NOT NULL,
+            artist_id TEXT,
+            artist_name TEXT NOT NULL DEFAULT '',
+            type TEXT NOT NULL DEFAULT 'Album',
+            secondary_types TEXT NOT NULL DEFAULT '[]',
+            release_date TEXT,
+            cover TEXT,
+            listeners INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    db.execute("CREATE TABLE label_redirects (old_id TEXT NOT NULL, label_id TEXT NOT NULL)")
+    if upserts:
+        db.executemany(f"INSERT INTO upserts VALUES ({placeholders})", upserts)
+    if deletes:
+        db.executemany("INSERT INTO deletes VALUES (?)", [(eid,) for eid in deletes])
+    if releases:
+        db.executemany("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", releases)
+    if redirects:
+        db.executemany("INSERT INTO label_redirects VALUES (?, ?)", redirects)
+    db.commit()
+    db.close()
+
+
 def write_ids_delta(path: Path, upserts: list[tuple], deletes: list[str]) -> None:
     if path.exists():
         path.unlink()

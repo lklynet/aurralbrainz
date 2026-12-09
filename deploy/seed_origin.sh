@@ -35,6 +35,9 @@ db.close()
 for kind in artists albums tracks; do
   "$PY" "$REPO/aurral_data/search_sync.py" record-state "$kind" "$OUT_DIR/$kind.sqlite"
 done
+if [ -f "$OUT_DIR/labels.sqlite" ]; then
+  "$PY" "$REPO/aurral_data/search_sync.py" record-state labels "$OUT_DIR/labels.sqlite"
+fi
 
 ls -lh "$OUT_DIR"
 echo "Origin seed complete in $OUT_DIR"

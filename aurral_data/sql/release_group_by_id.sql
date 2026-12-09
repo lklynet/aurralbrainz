@@ -183,6 +183,16 @@ SELECT
                  ORDER BY name ASC
               ) AS Label,
               array(
+                SELECT json_build_object(
+                  'Id', label.gid,
+                  'Name', label.name,
+                  'CatalogNumber', NULLIF(BTRIM(release_label.catalog_number), '')
+                ) FROM label
+                       JOIN release_label ON release_label.label = label.id
+                 WHERE release_label.release = release.id
+                 ORDER BY label.name ASC, release_label.catalog_number ASC NULLS LAST, label.gid ASC
+              ) AS Labels,
+              array(
                 SELECT name FROM area
                                    JOIN country_area ON country_area.area = area.id
                                    JOIN release_country ON release_country.country = country_area.area

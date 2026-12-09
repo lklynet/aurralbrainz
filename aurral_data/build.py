@@ -113,6 +113,8 @@ class Enrichment:
         self.db.execute("CREATE TABLE IF NOT EXISTS enrichment (mbid TEXT PRIMARY KEY, overview TEXT, images TEXT NOT NULL)")
 
     def apply(self, kind: str, entity: dict) -> dict:
+        if kind == "label":
+            return entity
         row = self.db.execute("SELECT overview, images FROM enrichment WHERE mbid = ?", (entity["id"],)).fetchone()
         if not row:
             return entity
@@ -303,9 +305,13 @@ SCHEMAS = {
     "album_aliases": ("rg", {"rg": "UUID", "aliases": "VARCHAR[]"}),
     "recording_aliases": ("recording", {"recording": "UUID", "aliases": "VARCHAR[]"}),
     "album_docs": ("rg", {"rg": "UUID", "doc": "VARCHAR", "aliases": "VARCHAR[]"}),
+    "labels": ("id", {"id": "UUID", "name": "VARCHAR", "type": "VARCHAR", "country": "VARCHAR",
+                      "disambiguation": "VARCHAR", "aliases": "VARCHAR[]", "oldIds": "VARCHAR[]", "links": "VARCHAR"}),
+    "label_releases": ("label", {"label": "UUID", "rg": "UUID", "catalogNumber": "VARCHAR"}),
 }
 EXTRA_COLUMNS = {"album_docs": ', "listeners" BIGINT, "tracks_digest" VARCHAR, "dirty" BOOLEAN DEFAULT true'}
 ARTIST_TABLES = ("core", "artist_albums")
+LABEL_TABLES = ("labels", "label_releases")
 PLACEHOLDER_ARTISTS = {
     "f731ccc4-e22a-43af-a747-64213329e088",
     "33cf029c-63b0-41a0-9855-be2a3665fb3b",
@@ -432,7 +438,55 @@ def upsert(con: duckdb.DuckDBPyConnection, tables: tuple[str, ...], merged: list
         log(f"ingest: {name} has {con.execute(f'SELECT count(*) FROM {name}').fetchone()[0]} rows")
 
 
-def ingest(artists_file: Path, albums_file: Path) -> None:
+def stage_labels(labels_file: Path, out: dict[str, Writer]) -> list[str]:
+    merged: list[str] = []
+    count = 0
+    for label in records(labels_file):
+        resolved_name, extra_aliases = preferred_name(label.get("name"), label.get("englishname"))
+        aliases = clean_list([*(label.get("aliases") or []), *extra_aliases])
+        old_ids = clean_list(label.get("oldids"))
+        merged.extend(old_ids)
+        out["labels"].write({
+            "id": label["id"],
+            "name": resolved_name,
+            "type": clean(label.get("type")) or None,
+            "country": clean(label.get("country")) or None,
+            "disambiguation": clean(label.get("disambiguation")),
+            "aliases": aliases,
+            "oldIds": old_ids,
+            "links": json.dumps(links(label.get("links")), ensure_ascii=False),
+        })
+        seen_rgs: set[str] = set()
+        for entry in label.get("releasegroups") or []:
+            rg_id = clean(entry.get("id"))
+            if not rg_id or rg_id in seen_rgs:
+                continue
+            seen_rgs.add(rg_id)
+            out["label_releases"].write({
+                "label": label["id"],
+                "rg": rg_id,
+                "catalogNumber": clean(entry.get("catalognumber")) or None,
+            })
+        count += 1
+        if count % 100_000 == 0:
+            log(f"ingest: {count} labels")
+    log(f"ingest: {count} labels")
+    return merged
+
+
+def ingest_labels(labels_file: Path, con: duckdb.DuckDBPyConnection | None = None) -> None:
+    owned = con is None
+    conn = connect() if owned else con
+    out = {name: Writer(work / f"{name}.jsonl") for name in LABEL_TABLES}
+    merged = stage_labels(labels_file, out)
+    for writer in out.values():
+        writer.close()
+    upsert(conn, LABEL_TABLES, merged)
+    if owned:
+        conn.close()
+
+
+def ingest(artists_file: Path, albums_file: Path, labels_file: Path | None = None) -> None:
     con = connect()
     out = {name: Writer(work / f"{name}.jsonl") for name in ARTIST_TABLES}
     merged = stage_artists(artists_file, out)
@@ -445,6 +499,8 @@ def ingest(artists_file: Path, albums_file: Path) -> None:
     for writer in out.values():
         writer.close()
     upsert(con, ALBUM_TABLES, merged)
+    if labels_file is not None and labels_file.exists():
+        ingest_labels(labels_file, con)
     con.close()
 
 
@@ -805,14 +861,35 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
             if credits and not plain:
                 entry["credits"] = credits
             tracks.append(entry)
-        releases.append({
+        release_labels = []
+        seen_release_labels: set[tuple[str, str]] = set()
+        for entry in release.get("labels") or []:
+            if not isinstance(entry, dict):
+                continue
+            lid = clean(entry.get("Id") or entry.get("id"))
+            lname = clean(entry.get("Name") or entry.get("name"))
+            cat = clean(entry.get("CatalogNumber") or entry.get("catalogNumber")) or None
+            if not lid or not lname:
+                continue
+            dedup_key = (lid, cat or "")
+            if dedup_key in seen_release_labels:
+                continue
+            seen_release_labels.add(dedup_key)
+            item = {"id": lid, "name": lname}
+            if cat:
+                item["catalogNumber"] = cat
+            release_labels.append(item)
+        release_doc = {
             "id": release["id"], "title": clean(release.get("title")), "status": clean(release.get("status")) or None,
             "country": clean_list(release.get("country")), "label": clean_list(release.get("label")),
             "media": [{"format": clean(m.get("Format")), "name": clean(m.get("Name")), "position": m.get("Position")}
                       for m in release.get("media") or []],
             "trackCount": release.get("track_count"), "tracks": tracks,
             "releaseDate": release_date(release.get("releasedate")), "disambiguation": clean(release.get("disambiguation")),
-        })
+        }
+        if release_labels:
+            release_doc["labels"] = release_labels
+        releases.append(release_doc)
     return {
         "id": album["id"], "title": resolved_title,
         "artistId": clean(album.get("artistid")) or (artists[0]["id"] if artists else None), "artists": artists,
@@ -1275,7 +1352,9 @@ if __name__ == "__main__":
         for path in sys.argv[2:]:
             log(f"enrich: {path}: {Enrichment().seed(Path(path))} entries")
     elif stage == "ingest":
-        ingest(Path(sys.argv[2]), Path(sys.argv[3]))
+        ingest(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]) if len(sys.argv) > 4 else None)
+    elif stage == "ingest-labels":
+        ingest_labels(Path(sys.argv[2]))
     elif stage == "stats":
         stats(Path(sys.argv[2]))
     elif stage == "artists":

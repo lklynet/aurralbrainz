@@ -8,7 +8,7 @@ import { createGunzip } from "node:zlib";
 const DEFAULT_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 const BATCH_SIZE = 2000;
 
-export type ApplyMode = "docs" | "artists" | "albums" | "tracks" | "ids";
+export type ApplyMode = "docs" | "artists" | "albums" | "tracks" | "labels" | "ids";
 
 const SEARCH_TABLES = {
   artists: {
@@ -88,6 +88,53 @@ const SEARCH_TABLES = {
       CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
         title, artist_name, folded,
         content='tracks', content_rowid='rowid',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+    `,
+  },
+  labels: {
+    file: "labels.sqlite",
+    cols: ["id", "name", "name_key", "type", "country", "disambiguation", "aliases", "links", "folded", "release_count", "listeners"],
+    ftsCols: ["name", "aliases", "folded"],
+    schema: `
+      CREATE TABLE IF NOT EXISTS labels (
+        rowid INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        type TEXT,
+        country TEXT,
+        disambiguation TEXT NOT NULL DEFAULT '',
+        aliases TEXT NOT NULL DEFAULT '[]',
+        links TEXT NOT NULL DEFAULT '[]',
+        folded TEXT NOT NULL DEFAULT '',
+        release_count INTEGER NOT NULL DEFAULT 0,
+        listeners INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_labels_name_key ON labels(name_key, rowid);
+      CREATE TABLE IF NOT EXISTS label_redirects (
+        old_id TEXT PRIMARY KEY,
+        label_id TEXT NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS label_releases (
+        label_id TEXT NOT NULL,
+        album_id TEXT NOT NULL,
+        catalog_number TEXT,
+        title TEXT NOT NULL,
+        artist_id TEXT,
+        artist_name TEXT NOT NULL DEFAULT '',
+        type TEXT NOT NULL DEFAULT 'Album',
+        secondary_types TEXT NOT NULL DEFAULT '[]',
+        release_date TEXT,
+        cover TEXT,
+        listeners INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (label_id, album_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_label_releases_order ON label_releases(label_id, release_date DESC, title ASC, album_id ASC);
+      CREATE INDEX IF NOT EXISTS idx_label_releases_type_order ON label_releases(label_id, type, release_date DESC, title ASC, album_id ASC);
+      CREATE VIRTUAL TABLE IF NOT EXISTS labels_fts USING fts5(
+        name, aliases, folded,
+        content='labels', content_rowid='rowid',
         tokenize='unicode61 remove_diacritics 2'
       );
     `,
@@ -317,6 +364,53 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
       });
     }
 
+    if (mode === "labels") {
+      if (deltaTableExists(db, "upserts")) {
+        const delRel = db.prepare(
+          "DELETE FROM main.label_releases WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)",
+        );
+        const delRed = db.prepare(
+          "DELETE FROM main.label_redirects WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)",
+        );
+        runByRowid(db, "upserts", (lo, hi) => {
+          delRel.run(lo, hi);
+          delRed.run(lo, hi);
+        });
+      }
+      if (deltaTableExists(db, "deletes")) {
+        const delRel = db.prepare(
+          "DELETE FROM main.label_releases WHERE label_id IN (SELECT id FROM delta.deletes WHERE rowid > ? AND rowid <= ?)",
+        );
+        const delRed = db.prepare(
+          "DELETE FROM main.label_redirects WHERE label_id IN (SELECT id FROM delta.deletes WHERE rowid > ? AND rowid <= ?)",
+        );
+        runByRowid(db, "deletes", (lo, hi) => {
+          delRel.run(lo, hi);
+          delRed.run(lo, hi);
+        });
+      }
+      if (deltaTableExists(db, "label_releases")) {
+        const insRel = db.prepare(
+          `INSERT OR REPLACE INTO main.label_releases
+           (label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners)
+           SELECT label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
+           FROM delta.label_releases WHERE rowid > ? AND rowid <= ?`,
+        );
+        runByRowid(db, "label_releases", (lo, hi) => {
+          insRel.run(lo, hi);
+        });
+      }
+      if (deltaTableExists(db, "label_redirects")) {
+        const insRed = db.prepare(
+          `INSERT OR REPLACE INTO main.label_redirects (old_id, label_id)
+           SELECT old_id, label_id FROM delta.label_redirects WHERE rowid > ? AND rowid <= ?`,
+        );
+        runByRowid(db, "label_redirects", (lo, hi) => {
+          insRed.run(lo, hi);
+        });
+      }
+    }
+
     db.exec("DETACH DATABASE delta");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return { mode, upserts, deletes, aliases: 0, meta: 0 };
@@ -327,8 +421,8 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
 
 async function main() {
   const mode = process.argv[2] as ApplyMode | undefined;
-  if (!mode || !["docs", "artists", "albums", "tracks", "ids"].includes(mode)) {
-    throw new Error("Usage: node apply.ts <docs|artists|albums|tracks|ids> [--gzip] [delta-file]");
+  if (!mode || !["docs", "artists", "albums", "tracks", "labels", "ids"].includes(mode)) {
+    throw new Error("Usage: node apply.ts <docs|artists|albums|tracks|labels|ids> [--gzip] [delta-file]");
   }
   const dataDir = process.env.DATA_DIR ?? "/data";
   const minFreeBytes = Number.parseInt(process.env.MIN_FREE_BYTES ?? String(DEFAULT_MIN_FREE_BYTES), 10);

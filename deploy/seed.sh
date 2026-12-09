@@ -10,8 +10,9 @@ mkdir -p "$WORK" state exports
 watermark=$("$PY" "$REPO/aurral_data/export.py" watermark)
 "$PY" "$REPO/aurral_data/export.py" artist all > exports/full-artists.jsonl
 "$PY" "$REPO/aurral_data/export.py" album all > exports/full-albums.jsonl
+"$PY" "$REPO/aurral_data/export.py" label all > exports/full-labels.jsonl
 "$PY" "$REPO/aurral_data/build.py" enrich exports/full-artists.jsonl exports/full-albums.jsonl
-"$PY" "$REPO/aurral_data/build.py" ingest exports/full-artists.jsonl exports/full-albums.jsonl
+"$PY" "$REPO/aurral_data/build.py" ingest exports/full-artists.jsonl exports/full-albums.jsonl exports/full-labels.jsonl
 "$PY" "$REPO/aurral_data/build.py" stats "$LAB"
 echo "$watermark" > state/watermark
 date -u +%Y-%m > state/stats-month

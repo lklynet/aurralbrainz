@@ -372,4 +372,85 @@ describe("aurral-data origin server", () => {
     assert.equal((await fetch(`${baseUrl}/v1/search/artist?q=radiohead`, { headers })).status, 200);
     assert.equal((await fetch(`${baseUrl}/v1/search/artist?q=radiohead`, { headers })).status, 429);
   });
+
+  it("serves label search, paginated label detail, type filtering, and redirects", async () => {
+    const { dir } = await createTestEnv();
+
+    const delta = join(dir, "labels-delta.sqlite");
+    const db = new DatabaseSync(delta);
+    db.exec(`
+      CREATE TABLE upserts (id, name, name_key, type, country, disambiguation, aliases, links, folded, release_count, listeners);
+      CREATE TABLE deletes (id TEXT);
+      CREATE TABLE label_releases (label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners);
+      CREATE TABLE label_redirects (old_id TEXT, label_id TEXT);
+    `);
+    db.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "l-warp",
+      "Warp Records",
+      "warprecords",
+      "Original Production",
+      "GB",
+      "UK electronic label",
+      '["Warp"]',
+      '[{"type":"discogs","target":"https://www.discogs.com/label/23528"}]',
+      "",
+      3,
+      900000,
+    );
+    db.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "l-warp", "rg-3", "WARP300", "Newest Album", "a-1", "Boards of Canada", "Album", "[]", "2024-05-01", "https://coverartarchive.org/release/3/1.jpg", 50000,
+    );
+    db.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "l-warp", "rg-2", "WARP200", "Mid EP", "a-2", "Aphex Twin", "EP", "[]", "2020-01-10", null, 80000,
+    );
+    db.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "l-warp", "rg-1", "WARP100", "Older Album", "a-1", "Boards of Canada", "Album", "[]", "1998-04-20", null, 300000,
+    );
+    db.prepare("INSERT INTO label_redirects VALUES (?, ?)").run("l-warp-old", "l-warp");
+    db.close();
+
+    const summary = applyDeltaFile(dir, "labels", delta, 0);
+    assert.equal(summary.upserts, 1);
+
+    const stores = openStores(dir);
+    const server = createServer(createHandler(() => stores, { rateLimitPerMin: 1000 }));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      const search = (await (await fetch(`${baseUrl}/v1/search/label?q=warp`)).json()) as {
+        labels: { id: string; name: string; country: string | null; disambiguation: string; releaseCount: number }[];
+      };
+      assert.equal(search.labels.length, 1);
+      assert.equal(search.labels[0]?.id, "l-warp");
+      assert.equal(search.labels[0]?.country, "GB");
+      assert.equal(search.labels[0]?.releaseCount, 3);
+
+      const page1 = (await (await fetch(`${baseUrl}/v1/label/l-warp?limit=2&offset=0`)).json()) as {
+        id: string;
+        name: string;
+        releaseCount: number;
+        filteredCount: number;
+        releases: { id: string; catalogNumber: string | null; releaseDate: string | null }[];
+      };
+      assert.equal(page1.id, "l-warp");
+      assert.equal(page1.releaseCount, 3);
+      assert.equal(page1.filteredCount, 3);
+      assert.deepEqual(page1.releases.map((r) => r.id), ["rg-3", "rg-2"]);
+      assert.equal(page1.releases[0]?.catalogNumber, "WARP300");
+
+      const albumsOnly = (await (await fetch(`${baseUrl}/v1/label/l-warp?type=Album`)).json()) as {
+        filteredCount: number;
+        releases: { id: string }[];
+      };
+      assert.equal(albumsOnly.filteredCount, 2);
+      assert.deepEqual(albumsOnly.releases.map((r) => r.id), ["rg-3", "rg-1"]);
+
+      const redirected = (await (await fetch(`${baseUrl}/v1/label/l-warp-old`)).json()) as { id: string };
+      assert.equal(redirected.id, "l-warp");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      stores.close();
+    }
+  });
 });

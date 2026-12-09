@@ -279,6 +279,67 @@ WHEN old.title IS NOT new.title OR old.artist_name IS NOT new.artist_name OR old
 END;
 """
 
+LABELS_SCHEMA = """
+CREATE TABLE labels (
+    rowid INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    type TEXT,
+    country TEXT,
+    disambiguation TEXT NOT NULL DEFAULT '',
+    aliases TEXT NOT NULL DEFAULT '[]',
+    links TEXT NOT NULL DEFAULT '[]',
+    folded TEXT NOT NULL DEFAULT '',
+    release_count INTEGER NOT NULL DEFAULT 0,
+    listeners INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE label_redirects (
+    old_id TEXT PRIMARY KEY,
+    label_id TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE label_releases (
+    label_id TEXT NOT NULL,
+    album_id TEXT NOT NULL,
+    catalog_number TEXT,
+    title TEXT NOT NULL,
+    artist_id TEXT,
+    artist_name TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'Album',
+    secondary_types TEXT NOT NULL DEFAULT '[]',
+    release_date TEXT,
+    cover TEXT,
+    listeners INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (label_id, album_id)
+) WITHOUT ROWID;
+"""
+
+LABELS_INDEXES = """
+CREATE INDEX idx_labels_name_key ON labels(name_key, rowid);
+CREATE INDEX idx_label_releases_order ON label_releases(label_id, release_date DESC, title ASC, album_id ASC);
+CREATE INDEX idx_label_releases_type_order ON label_releases(label_id, type, release_date DESC, title ASC, album_id ASC);
+CREATE VIRTUAL TABLE labels_fts USING fts5(
+    name,
+    aliases,
+    folded,
+    content='labels',
+    content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+INSERT INTO labels_fts(labels_fts) VALUES('rebuild');
+CREATE TRIGGER labels_ai AFTER INSERT ON labels BEGIN
+    INSERT INTO labels_fts(rowid, name, aliases, folded) VALUES (new.rowid, new.name, new.aliases, new.folded);
+END;
+CREATE TRIGGER labels_ad AFTER DELETE ON labels BEGIN
+    INSERT INTO labels_fts(labels_fts, rowid, name, aliases, folded) VALUES ('delete', old.rowid, old.name, old.aliases, old.folded);
+END;
+CREATE TRIGGER labels_au AFTER UPDATE OF name, aliases, folded ON labels
+WHEN old.name IS NOT new.name OR old.aliases IS NOT new.aliases OR old.folded IS NOT new.folded BEGIN
+    INSERT INTO labels_fts(labels_fts, rowid, name, aliases, folded) VALUES ('delete', old.rowid, old.name, old.aliases, old.folded);
+    INSERT INTO labels_fts(rowid, name, aliases, folded) VALUES (new.rowid, new.name, new.aliases, new.folded);
+END;
+"""
+
 
 def build_artists_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
     log("search/artists: querying build.duckdb")
@@ -499,6 +560,136 @@ def build_tracks_db(con: duckdb.DuckDBPyConnection, out_path: Path, min_listener
     return rowid
 
 
+def labels_query() -> str:
+    return """
+        WITH label_stats AS (
+            SELECT
+                lr.label,
+                count(DISTINCT lr.rg)::BIGINT AS release_count,
+                coalesce(sum(coalesce(st.listeners, 0)), 0)::BIGINT AS listeners,
+                md5(string_agg(
+                    lr.rg::VARCHAR || ':' || coalesce(lr.catalogNumber, '') || ':' || coalesce(s.firstReleaseDate, '') || ':' || coalesce(s.cover, ''),
+                    '|' ORDER BY lr.rg::VARCHAR
+                )) AS releases_digest
+            FROM label_releases lr
+            JOIN summaries s ON s.rg = lr.rg
+            LEFT JOIN album_stats st ON st.rg = s.rg
+            WHERE NOT s.bootlegOnly
+            GROUP BY lr.label
+        )
+        SELECT
+            l.id::VARCHAR,
+            l.name,
+            l.type,
+            l.country,
+            coalesce(l.disambiguation, ''),
+            coalesce(l.aliases, []),
+            coalesce(l.links, '[]'),
+            coalesce(ls.release_count, 0),
+            coalesce(ls.listeners, 0),
+            coalesce(ls.releases_digest, ''),
+            coalesce(l.oldIds, [])
+        FROM labels l
+        LEFT JOIN label_stats ls ON ls.label = l.id
+    """
+
+
+def label_releases_query(filter_clause: str = "") -> str:
+    return f"""
+        WITH dedup_core AS (
+            SELECT DISTINCT ON (id) id, name FROM core
+        )
+        SELECT
+            lr.label::VARCHAR,
+            s.rg::VARCHAR,
+            lr.catalogNumber,
+            s.title,
+            s.artistId::VARCHAR,
+            coalesce(c.name, ''),
+            coalesce(s.type, 'Album'),
+            coalesce(s.secondaryTypes, []),
+            s.firstReleaseDate,
+            s.cover,
+            coalesce(st.listeners, 0)
+        FROM label_releases lr
+        JOIN summaries s ON s.rg = lr.rg
+        LEFT JOIN dedup_core c ON c.id = s.artistId
+        LEFT JOIN album_stats st ON st.rg = s.rg
+        WHERE NOT s.bootlegOnly {filter_clause}
+        QUALIFY row_number() OVER (PARTITION BY lr.label, s.rg ORDER BY lr.catalogNumber NULLS LAST) = 1
+    """
+
+
+def build_labels_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
+    if not table_exists(con, "labels"):
+        log("search/labels: labels table not present in build.duckdb, skipping")
+        return 0
+    log("search/labels: querying build.duckdb")
+    db = init_sqlite(out_path, LABELS_SCHEMA)
+    cursor = con.execute(labels_query() + " ORDER BY coalesce(ls.listeners, 0) DESC, coalesce(ls.release_count, 0) DESC, l.id ASC")
+    rowid = 0
+    redirects: list[tuple[str, str]] = []
+    while rows := cursor.fetchmany(25_000):
+        batch = []
+        for lid, name, ltype, country, disambig, aliases_raw, links_raw, release_count, listeners, _digest, old_ids in rows:
+            rowid += 1
+            aliases_list = [a for a in (aliases_raw or []) if isinstance(a, str) and a.strip()][:MAX_ALIASES]
+            for old_id in old_ids or []:
+                if isinstance(old_id, str) and old_id.strip() and old_id != lid:
+                    redirects.append((old_id.strip(), lid))
+            batch.append((
+                rowid,
+                lid,
+                name,
+                fold_key(name),
+                ltype,
+                country,
+                disambig or "",
+                json.dumps(aliases_list, separators=(",", ":"), ensure_ascii=False),
+                links_raw if isinstance(links_raw, str) else "[]",
+                search_folded((name,), ((name, aliases_list),)),
+                int(release_count or 0),
+                int(listeners or 0),
+            ))
+        db.executemany("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch)
+        db.commit()
+    if redirects:
+        db.executemany("INSERT OR REPLACE INTO label_redirects VALUES (?, ?)", redirects)
+        db.commit()
+
+    rel_count = 0
+    rel_cursor = con.execute(label_releases_query())
+    while rows := rel_cursor.fetchmany(25_000):
+        batch = [
+            (
+                label_id,
+                album_id,
+                cat,
+                title,
+                artist_id,
+                artist_name,
+                album_type,
+                json.dumps(sec_types or [], separators=(",", ":"), ensure_ascii=False),
+                rel_date,
+                cover,
+                int(listeners or 0),
+            )
+            for label_id, album_id, cat, title, artist_id, artist_name, album_type, sec_types, rel_date, cover, listeners in rows
+        ]
+        db.executemany("INSERT OR REPLACE INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch)
+        db.commit()
+        rel_count += len(batch)
+
+    log(f"search/labels: building indexes & FTS5 ({rowid} labels, {rel_count} releases)")
+    db.executescript(LABELS_INDEXES)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.commit()
+    db.close()
+    log(f"search/labels: done ({out_path.stat().st_size / 1_048_576:.1f} MiB)")
+    return rowid
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (work / "search-db")
     target = sys.argv[2] if len(sys.argv) > 2 else "all"
@@ -509,6 +700,8 @@ def main() -> None:
         build_albums_db(con, out_dir / "albums.sqlite")
     if target in ("all", "tracks"):
         build_tracks_db(con, out_dir / "tracks.sqlite", TRACK_MIN_LISTENERS)
+    if target in ("all", "labels"):
+        build_labels_db(con, out_dir / "labels.sqlite")
     con.close()
 
 

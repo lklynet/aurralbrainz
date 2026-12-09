@@ -79,9 +79,23 @@ async def export_albums(db: asyncpg.Pool, ids: list[str]) -> None:
             emit("album", album)
 
 
+async def export_labels(db: asyncpg.Pool, ids: list[str]) -> None:
+    for start in range(0, len(ids), BATCH):
+        batch = ids[start:start + BATCH]
+        rows = await db.fetch(query("label_by_id"), batch)
+        for row in rows:
+            label = with_links(json.loads(row["label"]))
+            emit("label", label)
+
+
 async def ids_for(db: asyncpg.Pool, kind: str, mode: str, since: str | None) -> list[str]:
     if mode == "all":
-        rows = await db.fetch(query("all_artist_ids" if kind == "artist" else "all_release_group_ids"))
+        query_name = {
+            "artist": "all_artist_ids",
+            "album": "all_release_group_ids",
+            "label": "all_label_ids",
+        }[kind]
+        rows = await db.fetch(query(query_name))
     elif mode == "since":
         moment = datetime.datetime.fromisoformat(since.replace("Z", "+00:00"))
         rows = await db.fetch(query(f"updated_{kind}s"), moment)
@@ -114,7 +128,8 @@ async def main() -> None:
                                    min_size=1, max_size=2, command_timeout=600) as db:
         ids = await ids_for(db, kind, mode, sys.argv[3] if len(sys.argv) > 3 else None)
         print(f"exporting {len(ids)} {kind}s", file=sys.stderr, flush=True)
-        await (export_artists if kind == "artist" else export_albums)(db, ids)
+        exporter = {"artist": export_artists, "album": export_albums, "label": export_labels}[kind]
+        await exporter(db, ids)
     sys.stdout.flush()
 
 
