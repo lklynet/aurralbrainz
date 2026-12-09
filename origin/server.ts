@@ -620,6 +620,36 @@ function getLabelDetail(
   };
 }
 
+type AlbumLabelEntry = {
+  id: string;
+  name: string;
+  catalogNumber: string | null;
+};
+
+function getAlbumLabels(db: DatabaseSync | null, albumId: string): AlbumLabelEntry[] {
+  if (!db || !albumId) return [];
+  try {
+    const rows = db
+      .prepare(
+        `SELECT lr.label_id, l.name, lr.catalog_number
+         FROM label_releases lr
+         JOIN labels l ON l.id = lr.label_id
+         WHERE lr.album_id = ?
+         ORDER BY l.listeners DESC, l.name ASC
+         LIMIT 10`,
+      )
+      .all(albumId) as RawRow[];
+    return rows.flatMap((row) => {
+      const id = asString(row.label_id);
+      const name = asString(row.name);
+      if (!id || !name) return [];
+      return [{ id, name, catalogNumber: asNullableString(row.catalog_number) }];
+    });
+  } catch {
+    return [];
+  }
+}
+
 function runFts(db: DatabaseSync, sql: string, match: string, limit: number): RawRow[] {
   try {
     return db.prepare(sql).all(match, limit) as RawRow[];
@@ -1190,17 +1220,31 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         );
         return;
       }
-      if (doc.etag && etagMatches(req.headers["if-none-match"], doc.etag)) {
+      const albumId = rawKey.startsWith("v1/album/") ? rawKey.slice("v1/album/".length) : "";
+      const albumLabels = albumId ? getAlbumLabels(stores.labels, albumId) : [];
+      const effectiveEtag = doc.etag ? (albumLabels.length > 0 ? `${doc.etag}-l` : doc.etag) : "";
+      if (effectiveEtag && etagMatches(req.headers["if-none-match"], effectiveEtag)) {
         res.writeHead(304, {
-          ETag: `"${doc.etag}"`,
+          ETag: `"${effectiveEtag}"`,
           "Cache-Control": cacheControl,
           "Access-Control-Allow-Origin": "*",
         });
         res.end();
         return;
       }
-      const payload = decodeDoc(doc, stores.zdict);
-      sendBuffer(req, res, 200, payload, cacheControl, doc.etag || undefined);
+      let payload = decodeDoc(doc, stores.zdict);
+      if (albumLabels.length > 0) {
+        try {
+          const parsed = JSON.parse(payload.toString("utf-8")) as Record<string, unknown>;
+          if (!Array.isArray(parsed.labels) || parsed.labels.length === 0) {
+            parsed.labels = albumLabels;
+            payload = Buffer.from(JSON.stringify(parsed));
+          }
+        } catch {
+          // Leave original payload untouched if non-JSON.
+        }
+      }
+      sendBuffer(req, res, 200, payload, cacheControl, effectiveEtag || undefined);
       return;
     }
 

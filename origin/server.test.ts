@@ -453,6 +453,19 @@ describe("aurral-data origin server", () => {
 
       const redirected = (await (await fetch(`${baseUrl}/v1/label/l-warp-old`)).json()) as { id: string };
       assert.equal(redirected.id, "l-warp");
+
+      // Album doc without embedded labels gets them attached from labels.sqlite.
+      const albumDocDb = new DatabaseSync(join(dir, "docs.sqlite"));
+      albumDocDb
+        .prepare("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)")
+        .run("v1/album/rg-3", Buffer.from(JSON.stringify({ id: "rg-3", title: "Newest Album", releases: [] })), 0, "e-rg3");
+      albumDocDb.close();
+      const albumWithLabels = (await (await fetch(`${baseUrl}/v1/album/rg-3`)).json()) as {
+        labels?: { id: string; name: string; catalogNumber: string | null }[];
+      };
+      assert.deepEqual(albumWithLabels.labels, [
+        { id: "l-warp", name: "Warp Records", catalogNumber: "WARP300" },
+      ]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       stores.close();

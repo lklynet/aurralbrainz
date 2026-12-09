@@ -318,6 +318,7 @@ LABELS_INDEXES = """
 CREATE INDEX idx_labels_name_key ON labels(name_key, rowid);
 CREATE INDEX idx_label_releases_order ON label_releases(label_id, release_date DESC, title ASC, album_id ASC);
 CREATE INDEX idx_label_releases_type_order ON label_releases(label_id, type, release_date DESC, title ASC, album_id ASC);
+CREATE INDEX idx_label_releases_album ON label_releases(album_id);
 CREATE VIRTUAL TABLE labels_fts USING fts5(
     name,
     aliases,
