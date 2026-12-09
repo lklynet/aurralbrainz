@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { gunzipSync, inflateRawSync } from "node:zlib";
 
-const MAX_AGE = 60 * 60;
+const MAX_AGE = 12 * 60 * 60;
+const SEARCH_SWR = 24 * 60 * 60;
 const DEFAULT_LIMIT = 24;
 const MAX_LIMIT = 50;
 const FTS_WINDOW = 120;
@@ -13,9 +14,9 @@ const MAX_ID_KEYS = 100;
 const ID_KEY = /^(?:isrc:[A-Z0-9]{12}|deezer-(?:album|artist):\d{1,20})$/;
 
 const DOC_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400";
-const FRESH_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400";
+const FRESH_CACHE_CONTROL = "public, max-age=21600, stale-while-revalidate=86400";
 const POOL_STATS_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800";
-const SEARCH_CACHE_CONTROL = `public, max-age=${MAX_AGE}, stale-while-revalidate=${MAX_AGE}`;
+const SEARCH_CACHE_CONTROL = `public, max-age=${MAX_AGE}, stale-while-revalidate=${SEARCH_SWR}`;
 const NOT_FOUND_CACHE_CONTROL = "public, max-age=300";
 
 const CODEC_PLAIN = 0;
