@@ -18,15 +18,84 @@ MAX_ALIASES = 20
 MAX_GENRES = 8
 NON_ALNUM_RE = re.compile(r"[^\w]+|_", re.UNICODE)
 WORD_PUNCT_RE = re.compile(r"[^\w]|_", re.UNICODE)
+LATIN_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]")
+LATIN_RUN_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]+")
+MAX_SEARCH_ALIASES = 6
+MAX_FOLDED_LEN = 400
 
 
 def log(message: str) -> None:
     print(time.strftime("%H:%M:%S"), message, flush=True)
 
 
+def has_non_latin_letter(text: str) -> bool:
+    return any(ch.isalpha() and not LATIN_RE.match(ch) for ch in text)
+
+
+def cross_script_aliases(canonical: str, aliases: list[str] | None, limit: int = MAX_SEARCH_ALIASES) -> list[str]:
+    cleaned = [a.strip() for a in (aliases or []) if isinstance(a, str) and a.strip()]
+    if not cleaned:
+        return []
+    canonical_has_latin = bool(LATIN_RE.search(canonical or ""))
+    if canonical_has_latin and not any(has_non_latin_letter(a) for a in cleaned):
+        return []
+    canonical_key = fold_key(canonical)
+    opposite: list[str] = []
+    same: list[str] = []
+    seen: set[str] = set()
+    for alias in cleaned:
+        key = fold_key(alias)
+        if not key or key == canonical_key or key in seen:
+            continue
+        seen.add(key)
+        is_opposite = has_non_latin_letter(alias) if canonical_has_latin else bool(LATIN_RE.search(alias))
+        (opposite if is_opposite else same).append(alias)
+    return (opposite + same)[:limit]
+
+
+def search_folded(
+    primary_texts: tuple[str, ...],
+    alias_groups: tuple[tuple[str, list[str] | None], ...],
+) -> str:
+    selected: list[str] = []
+    for canonical, aliases in alias_groups:
+        selected.extend(cross_script_aliases(canonical, aliases))
+    base = folded_tokens(*primary_texts, *selected)
+    parts: list[str] = [base] if base else []
+    seen: set[str] = set(base.split()) if base else set()
+    for alias in selected:
+        low = alias.lower()
+        if low not in seen:
+            seen.add(low)
+            parts.append(alias)
+    return " ".join(parts)[:MAX_FOLDED_LEN]
+
+
+def table_exists(con: duckdb.DuckDBPyConnection, name: str) -> bool:
+    row = con.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' AND table_name = ?",
+        [name],
+    ).fetchone()
+    return row is not None
+
+
+def parse_json_aliases(raw) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [a for a in raw if isinstance(a, str)]
+    try:
+        parsed = json.loads(raw)
+        return [a for a in parsed if isinstance(a, str)] if isinstance(parsed, list) else []
+    except ValueError:
+        return []
+
+
 def strip_diacritics(text: str) -> str:
-    return "".join(
-        ch for ch in unicodedata.normalize("NFKD", text.lower()) if unicodedata.category(ch) != "Mn"
+    nfkc = unicodedata.normalize("NFKC", text).lower()
+    return LATIN_RUN_RE.sub(
+        lambda m: "".join(ch for ch in unicodedata.normalize("NFKD", m.group(0)) if unicodedata.category(ch) != "Mn"),
+        nfkc,
     )
 
 
@@ -271,12 +340,13 @@ def build_artists_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
     return rowid
 
 
-def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
-    log("search/albums: querying build.duckdb")
-    db = init_sqlite(out_path, ALBUMS_SCHEMA)
-    cursor = con.execute("""
+def albums_query(con: duckdb.DuckDBPyConnection) -> str:
+    has_aa = table_exists(con, "album_aliases")
+    aa_select = "aa.aliases" if has_aa else "CAST(NULL AS VARCHAR[])"
+    aa_join = "LEFT JOIN (SELECT DISTINCT ON (rg) rg, aliases FROM album_aliases) aa ON aa.rg = s.rg" if has_aa else ""
+    return f"""
         WITH dedup_core AS (
-            SELECT DISTINCT ON (id) id, name FROM core
+            SELECT DISTINCT ON (id) id, name, json_extract(doc, '$.aliases') AS aliases FROM core
         ),
         dedup_summaries AS (
             SELECT DISTINCT ON (rg) rg, title, artistId, type, secondaryTypes, firstReleaseDate, cover, bootlegOnly
@@ -294,17 +364,25 @@ def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
             s.secondaryTypes,
             s.firstReleaseDate,
             s.cover,
-            coalesce(st.listeners, 0) AS listeners
+            coalesce(st.listeners, 0) AS listeners,
+            c.aliases,
+            {aa_select}
         FROM dedup_summaries s
         LEFT JOIN dedup_core c ON c.id = s.artistId
         LEFT JOIN dedup_stats st ON st.rg = s.rg
+        {aa_join}
         WHERE NOT s.bootlegOnly AND length(trim(coalesce(s.title, ''))) > 0
-        ORDER BY listeners DESC, s.rg ASC
-    """)
+    """
+
+
+def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
+    log("search/albums: querying build.duckdb")
+    db = init_sqlite(out_path, ALBUMS_SCHEMA)
+    cursor = con.execute(albums_query(con) + " ORDER BY listeners DESC, s.rg ASC")
     rowid = 0
     while rows := cursor.fetchmany(25_000):
         batch = []
-        for rg, title, artist_id, artist_name, kind, sec_types, rel_date, cover, listeners in rows:
+        for rg, title, artist_id, artist_name, kind, sec_types, rel_date, cover, listeners, artist_aliases, title_aliases in rows:
             rowid += 1
             batch.append((
                 rowid,
@@ -317,7 +395,10 @@ def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
                 json.dumps(sec_types or [], separators=(",", ":"), ensure_ascii=False),
                 rel_date,
                 cover,
-                folded_tokens(title, artist_name),
+                search_folded(
+                    (title, artist_name),
+                    ((title, parse_json_aliases(title_aliases)), (artist_name, parse_json_aliases(artist_aliases))),
+                ),
                 int(listeners or 0),
             ))
         db.executemany(
@@ -337,10 +418,17 @@ def build_albums_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
     return rowid
 
 
-def tracks_query(min_listeners: int) -> str:
+def tracks_query(min_listeners: int, con: duckdb.DuckDBPyConnection | None = None) -> str:
+    has_ra = con is not None and table_exists(con, "recording_aliases")
+    ra_select = "ra.aliases" if has_ra else "CAST(NULL AS VARCHAR[])"
+    ra_join = (
+        "LEFT JOIN (SELECT DISTINCT ON (recording) recording, aliases FROM recording_aliases) ra ON ra.recording = t.recording"
+        if has_ra
+        else ""
+    )
     return f"""
         WITH dedup_core AS (
-            SELECT DISTINCT ON (id) id, name FROM core
+            SELECT DISTINCT ON (id) id, name, json_extract(doc, '$.aliases') AS aliases FROM core
         )
         SELECT
             t.recording::VARCHAR,
@@ -351,10 +439,13 @@ def tracks_query(min_listeners: int) -> str:
             coalesce(s.title, ''),
             s.cover,
             t.durationMs,
-            t.listeners
+            t.listeners,
+            c.aliases,
+            {ra_select}
         FROM ({songs()}) t
         JOIN summaries s ON s.rg = t.rg
         LEFT JOIN dedup_core c ON c.id = t.artist
+        {ra_join}
         WHERE t.listeners >= {min_listeners}
         QUALIFY row_number() OVER (PARTITION BY t.recording ORDER BY t.listeners DESC) = 1
     """
@@ -363,11 +454,11 @@ def tracks_query(min_listeners: int) -> str:
 def build_tracks_db(con: duckdb.DuckDBPyConnection, out_path: Path, min_listeners: int) -> int:
     log(f"search/tracks: querying build.duckdb (min_listeners={min_listeners})")
     db = init_sqlite(out_path, TRACKS_SCHEMA)
-    cursor = con.execute(tracks_query(min_listeners) + " ORDER BY t.listeners DESC, t.recording ASC")
+    cursor = con.execute(tracks_query(min_listeners, con) + " ORDER BY t.listeners DESC, t.recording ASC")
     rowid = 0
     while rows := cursor.fetchmany(25_000):
         batch = []
-        for rec_id, title, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners in rows:
+        for rec_id, title, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners, artist_aliases, rec_aliases in rows:
             rowid += 1
             batch.append((
                 rowid,
@@ -380,7 +471,10 @@ def build_tracks_db(con: duckdb.DuckDBPyConnection, out_path: Path, min_listener
                 album_title,
                 cover,
                 int(duration_ms) if duration_ms is not None else None,
-                folded_tokens(title, artist_name),
+                search_folded(
+                    (title, artist_name),
+                    ((title, parse_json_aliases(rec_aliases)), (artist_name, parse_json_aliases(artist_aliases))),
+                ),
                 int(listeners or 0),
             ))
         db.executemany(

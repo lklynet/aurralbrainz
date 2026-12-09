@@ -17,10 +17,13 @@ from search_index import (
     MAX_GENRES,
     TRACK_MIN_LISTENERS,
     TRACKS_SCHEMA,
+    albums_query,
     connect_duckdb,
     fold_key,
     folded_tokens,
     log,
+    parse_json_aliases,
+    search_folded,
     tracks_query,
 )
 
@@ -450,34 +453,9 @@ def iter_duckdb_rows(con, kind: str):
                     int(listeners or 0),
                 )
     elif kind == "albums":
-        cursor = con.execute("""
-            WITH dedup_core AS (
-                SELECT DISTINCT ON (id) id, name FROM core
-            ),
-            dedup_summaries AS (
-                SELECT DISTINCT ON (rg) rg, title, artistId, type, secondaryTypes, firstReleaseDate, cover, bootlegOnly
-                FROM summaries
-            ),
-            dedup_stats AS (
-                SELECT rg, max(listeners) AS listeners FROM album_stats GROUP BY rg
-            )
-            SELECT
-                s.rg::VARCHAR,
-                s.title,
-                s.artistId::VARCHAR,
-                coalesce(c.name, ''),
-                coalesce(s.type, 'Album'),
-                s.secondaryTypes,
-                s.firstReleaseDate,
-                s.cover,
-                coalesce(st.listeners, 0) AS listeners
-            FROM dedup_summaries s
-            LEFT JOIN dedup_core c ON c.id = s.artistId
-            LEFT JOIN dedup_stats st ON st.rg = s.rg
-            WHERE NOT s.bootlegOnly AND length(trim(coalesce(s.title, ''))) > 0
-        """)
+        cursor = con.execute(albums_query(con))
         while rows := cursor.fetchmany(25_000):
-            for rg, title, artist_id, artist_name, kind_val, sec_types, rel_date, cover, listeners in rows:
+            for rg, title, artist_id, artist_name, kind_val, sec_types, rel_date, cover, listeners, artist_aliases, title_aliases in rows:
                 yield (
                     rg,
                     title,
@@ -488,13 +466,16 @@ def iter_duckdb_rows(con, kind: str):
                     json.dumps(sec_types or [], separators=(",", ":"), ensure_ascii=False),
                     rel_date,
                     cover,
-                    folded_tokens(title, artist_name),
+                    search_folded(
+                        (title, artist_name),
+                        ((title, parse_json_aliases(title_aliases)), (artist_name, parse_json_aliases(artist_aliases))),
+                    ),
                     int(listeners or 0),
                 )
     elif kind == "tracks":
-        cursor = con.execute(tracks_query(TRACK_MIN_LISTENERS))
+        cursor = con.execute(tracks_query(TRACK_MIN_LISTENERS, con))
         while rows := cursor.fetchmany(25_000):
-            for rec_id, title, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners in rows:
+            for rec_id, title, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners, artist_aliases, rec_aliases in rows:
                 yield (
                     rec_id,
                     title,
@@ -505,7 +486,10 @@ def iter_duckdb_rows(con, kind: str):
                     album_title,
                     cover,
                     int(duration_ms) if duration_ms is not None else None,
-                    folded_tokens(title, artist_name),
+                    search_folded(
+                        (title, artist_name),
+                        ((title, parse_json_aliases(rec_aliases)), (artist_name, parse_json_aliases(artist_aliases))),
+                    ),
                     int(listeners or 0),
                 )
 

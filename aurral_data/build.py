@@ -176,6 +176,18 @@ def rating(raw) -> dict | None:
 
 
 WIKIMEDIA_FILEPATH_RE = re.compile(r"^https?://commons\.wikimedia\.org/wiki/Special:FilePath/([^?#]+)", re.IGNORECASE)
+LATIN_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]")
+
+
+def preferred_name(native: str, *candidates: str | None) -> tuple[str, list[str]]:
+    base = clean(native)
+    if not base or LATIN_RE.search(base):
+        return base, []
+    for candidate in candidates:
+        text = clean(candidate)
+        if text and LATIN_RE.search(text) and text != base:
+            return text, [base]
+    return base, []
 
 
 def origin_url(url: str) -> str | None:
@@ -264,6 +276,8 @@ SCHEMAS = {
     "credits": ("rg", {"artist": "UUID", "rg": "UUID"}),
     "recordings": ("rg", {"recording": "UUID", "title": "VARCHAR", "rg": "UUID", "durationMs": "BIGINT",
                           "artist": "UUID", "official": "BOOLEAN"}),
+    "album_aliases": ("rg", {"rg": "UUID", "aliases": "VARCHAR[]"}),
+    "recording_aliases": ("recording", {"recording": "UUID", "aliases": "VARCHAR[]"}),
     "album_docs": ("rg", {"rg": "UUID", "doc": "VARCHAR", "aliases": "VARCHAR[]"}),
 }
 EXTRA_COLUMNS = {"album_docs": ', "listeners" BIGINT, "tracks_digest" VARCHAR, "dirty" BOOLEAN DEFAULT true'}
@@ -277,7 +291,7 @@ PLACEHOLDER_ARTISTS = {
     "125ec42a-7229-4250-afc5-e057484327fe",
     "89ad4ac3-39f7-470e-963a-56509c546377",
 }
-ALBUM_TABLES = ("summaries", "releases", "credits", "recordings", "album_docs")
+ALBUM_TABLES = ("summaries", "releases", "credits", "recordings", "album_aliases", "recording_aliases", "album_docs")
 
 
 def canonical_release(releases: list[dict]) -> dict:
@@ -291,12 +305,14 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
     count = 0
     for artist in records(artists_file):
         artist_image = best_artist_image(images(artist.get("images")))
+        resolved_name, extra_aliases = preferred_name(artist.get("artistname"), artist.get("englishname"))
+        aliases = clean_list([*(artist.get("artistaliases") or []), *extra_aliases])
         core = {
-            "id": artist["id"], "name": clean(artist.get("artistname")),
-            "sortName": clean(artist.get("sortname") or artist.get("artistname")),
+            "id": artist["id"], "name": resolved_name,
+            "sortName": clean(artist.get("sortname") or resolved_name),
             "type": clean(artist.get("type")) or None, "status": clean(artist.get("status")) or None,
             "disambiguation": clean(artist.get("disambiguation")), "overview": clean(artist.get("overview")),
-            "genres": clean_list(artist.get("genres")), "aliases": clean_list(artist.get("artistaliases")),
+            "genres": clean_list(artist.get("genres")), "aliases": aliases,
             "images": single_artist_images(artist_image), "links": links(artist.get("links")), "rating": rating(artist.get("rating")),
             "oldIds": clean_list(artist.get("oldids")),
         }
@@ -314,13 +330,18 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
 
 def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str]) -> list[str]:
     merged: list[str] = []
+    recording_aliases_map: dict[str, set[str]] = {}
     count = 0
     for album in records(albums_file):
         statuses = sorted({clean(r.get("status")) for r in album.get("releases") or [] if clean(r.get("status"))})
         chosen = canonical_release(album.get("releases") or [])
         artist_ids = sorted(a["id"] for a in album.get("artists") or [])
+        resolved_title, extra_title_aliases = preferred_name(album.get("title"), album.get("englishtitle"))
+        title_aliases = clean_list([*(album.get("aliases") or []), *extra_title_aliases])
+        if title_aliases and "album_aliases" in out:
+            out["album_aliases"].write({"rg": album["id"], "aliases": title_aliases})
         out["summaries"].write({
-            "rg": album["id"], "title": clean(album.get("title")), "type": clean(album.get("type")) or "Album",
+            "rg": album["id"], "title": resolved_title, "type": clean(album.get("type")) or "Album",
             "secondaryTypes": clean_list(album.get("secondarytypes")), "releaseStatuses": statuses,
             "firstReleaseDate": release_date(album.get("releasedate")), "rating": rating(album.get("rating")),
             "cover": album_cover(images(album.get("images"))), "trackCount": chosen.get("track_count"),
@@ -337,10 +358,22 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
                 for credit in track.get("credits") or []:
                     credited.add(credit["id"])
                 recording = clean(track.get("recordingid"))
-                if recording and recording not in seen_recordings:
+                if not recording:
+                    continue
+                resolved_track, extra_track_aliases = preferred_name(
+                    track.get("trackname"), track.get("englishname"), track.get("recordingname")
+                )
+                track_aliases = clean_list([
+                    *(track.get("recordingaliases") or []),
+                    *extra_track_aliases,
+                    *([] if clean(track.get("recordingname")) == resolved_track else [track.get("recordingname")]),
+                ])
+                if track_aliases:
+                    recording_aliases_map.setdefault(recording, set()).update(track_aliases)
+                if recording not in seen_recordings:
                     seen_recordings.add(recording)
                     out["recordings"].write({
-                        "recording": recording, "title": clean(track.get("trackname")), "rg": album["id"],
+                        "recording": recording, "title": resolved_track, "rg": album["id"],
                         "durationMs": track.get("durationms"), "artist": clean(track.get("artistid")) or None,
                         "official": clean(release.get("status")) == "Official",
                     })
@@ -353,6 +386,9 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
         count += 1
         if count % 500_000 == 0:
             log(f"ingest: {count} albums")
+    if "recording_aliases" in out:
+        for recording, alias_set in recording_aliases_map.items():
+            out["recording_aliases"].write({"recording": recording, "aliases": sorted(alias_set)})
     log(f"ingest: {count} albums")
     return merged
 
@@ -703,26 +739,45 @@ def publish_artists(publisher: Publisher, only: set[str] | None) -> None:
 
 
 def album_document(album: dict, names: dict[str, str]) -> dict:
-    artists = [{"id": a["id"], "name": clean(a.get("artistname")), "sortName": clean(a.get("sortname") or a.get("artistname")),
-                "aliases": clean_list(a.get("artistaliases")), "disambiguation": clean(a.get("disambiguation"))}
-               for a in album.get("artists") or []]
+    artists = []
+    known_names_by_id: dict[str, set[str]] = {}
+    for a in album.get("artists") or []:
+        resolved_artist, extra_artist_aliases = preferred_name(a.get("artistname"), a.get("englishname"), names.get(a["id"]))
+        artist_aliases = clean_list([*(a.get("artistaliases") or []), *extra_artist_aliases])
+        artists.append({
+            "id": a["id"], "name": resolved_artist,
+            "sortName": clean(a.get("sortname") or resolved_artist),
+            "aliases": artist_aliases, "disambiguation": clean(a.get("disambiguation")),
+        })
+        known_names_by_id[a["id"]] = {
+            n.lower() for n in [resolved_artist, clean(a.get("artistname")), names.get(a["id"], ""), *artist_aliases] if n
+        }
     primary = clean(album.get("artistid"))
     artists.sort(key=lambda a: (a["id"] != primary, a["name"].lower(), a["id"]))
     local = {a["id"]: a["name"] for a in artists}
+    resolved_title, extra_title_aliases = preferred_name(album.get("title"), album.get("englishtitle"))
+    album_aliases = clean_list([*(album.get("aliases") or []), *extra_title_aliases])
     album_images = images(album.get("images"))
     releases = []
     for release in sorted(album.get("releases") or [], key=lambda r: (release_date(r.get("releasedate")) or "9999", r["id"])):
         tracks = []
         for track in sorted(release.get("tracks") or [], key=lambda t: (t.get("mediumnumber") or 0, t.get("trackposition") or 0, t.get("id") or "")):
+            resolved_track, _ = preferred_name(track.get("trackname"), track.get("englishname"), track.get("recordingname"))
             entry = {
                 "id": clean(track.get("id")), "recordingId": clean(track.get("recordingid")),
-                "oldRecordingIds": clean_list(track.get("oldrecordingids")), "title": clean(track.get("trackname")),
+                "oldRecordingIds": clean_list(track.get("oldrecordingids")), "title": resolved_track,
                 "trackNumber": track.get("trackposition"), "trackPosition": track.get("trackposition"),
                 "mediumNumber": track.get("mediumnumber"), "durationMs": track.get("durationms"),
                 "artistId": clean(track.get("artistid")) or None,
             }
             credits = track.get("credits") or []
-            plain = len(credits) == 1 and credits[0]["id"] == entry["artistId"] and credits[0]["name"] == names.get(entry["artistId"], local.get(entry["artistId"]))
+            artist_known = known_names_by_id.get(entry["artistId"] or "", set())
+            credit_name = clean(credits[0].get("name")) if len(credits) == 1 else ""
+            plain = (
+                len(credits) == 1
+                and credits[0]["id"] == entry["artistId"]
+                and (credit_name == names.get(entry["artistId"], local.get(entry["artistId"])) or credit_name.lower() in artist_known)
+            )
             if credits and not plain:
                 entry["credits"] = credits
             tracks.append(entry)
@@ -735,11 +790,11 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
             "releaseDate": release_date(release.get("releasedate")), "disambiguation": clean(release.get("disambiguation")),
         })
     return {
-        "id": album["id"], "title": clean(album.get("title")),
+        "id": album["id"], "title": resolved_title,
         "artistId": clean(album.get("artistid")) or (artists[0]["id"] if artists else None), "artists": artists,
         "type": clean(album.get("type")) or "Album", "secondaryTypes": clean_list(album.get("secondarytypes")),
         "releaseDate": release_date(album.get("releasedate")), "genres": clean_list(album.get("genres")),
-        "aliases": clean_list(album.get("aliases")), "overview": clean(album.get("overview")),
+        "aliases": album_aliases, "overview": clean(album.get("overview")),
         "images": album_images, "cover": album_cover(album_images), "links": links(album.get("links")),
         "artworkLinks": clean_list(canonical_release(album.get("releases") or []).get("artworklinks")),
         "releases": releases, "rating": rating(album.get("rating")),

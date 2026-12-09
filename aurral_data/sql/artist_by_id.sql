@@ -9,6 +9,15 @@ SELECT
          WHERE artist_gid_redirect.new_id = artist.id
       ) as OldIds,
       artist.name as ArtistName,
+      (
+        SELECT aa.name
+          FROM artist_alias aa
+         WHERE aa.artist = artist.id
+           AND aa.locale LIKE 'en%'
+           AND aa.primary_for_locale
+         ORDER BY (aa.locale = 'en') DESC, aa.type NULLS LAST
+         LIMIT 1
+      ) as EnglishName,
       artist.sort_name as SortName,
       array(
         SELECT name

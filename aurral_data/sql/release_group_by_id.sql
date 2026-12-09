@@ -10,6 +10,15 @@ SELECT
       ) as OldIds,
       release_group.comment AS Disambiguation,
       release_group.name AS Title,
+      (
+        SELECT rga.name
+          FROM release_group_alias rga
+         WHERE rga.release_group = release_group.id
+           AND rga.locale LIKE 'en%'
+           AND rga.primary_for_locale
+         ORDER BY (rga.locale = 'en') DESC, rga.type NULLS LAST
+         LIMIT 1
+      ) AS EnglishTitle,
       array(
         SELECT name
           FROM release_group_alias
@@ -196,6 +205,21 @@ SELECT
                       ) as OldRecordingIds,
                       artist.gid AS ArtistId,
                       track.name AS TrackName,
+                      recording.name AS RecordingName,
+                      (
+                        SELECT ra.name
+                          FROM recording_alias ra
+                         WHERE ra.recording = recording.id
+                           AND ra.locale LIKE 'en%'
+                           AND ra.primary_for_locale
+                         ORDER BY (ra.locale = 'en') DESC, ra.type NULLS LAST
+                         LIMIT 1
+                      ) AS EnglishName,
+                      array(
+                        SELECT DISTINCT ra.name
+                          FROM recording_alias ra
+                         WHERE ra.recording = recording.id
+                      ) AS RecordingAliases,
                       track.length AS DurationMs,
                       medium.position AS MediumNumber,
                       track.number AS TrackNumber,

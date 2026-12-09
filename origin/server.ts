@@ -47,6 +47,7 @@ type AlbumRow = {
   secondary_types: string;
   release_date: string | null;
   cover: string | null;
+  folded: string;
   listeners: number;
 };
 
@@ -60,6 +61,7 @@ type TrackRow = {
   album_title: string;
   cover: string | null;
   duration_ms: number | null;
+  folded: string;
   listeners: number;
 };
 
@@ -173,7 +175,10 @@ export function openStores(dataDir: string): Stores {
 }
 
 function stripDiacritics(text: string): string {
-  return text.toLowerCase().normalize("NFKD").replace(/\p{Mn}+/gu, "");
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\p{Script=Latin}+/gu, (seg) => seg.normalize("NFKD").replace(/\p{Mn}+/gu, ""));
 }
 
 function foldKey(text: string): string {
@@ -279,8 +284,10 @@ function scoreAlbum(
     tier = 3.5;
   } else if (allTokensIn(tokens, `${row.title} ${row.artist_name}`)) {
     tier = 2.5;
+  } else if (row.folded && allTokensIn(tokens, `${row.title} ${row.artist_name} ${row.folded}`)) {
+    tier = 2.0;
   }
-  if (artistTokens.length > 0 && allTokensIn(artistTokens, row.artist_name)) {
+  if (artistTokens.length > 0 && allTokensIn(artistTokens, `${row.artist_name} ${row.folded}`)) {
     tier += 2.5;
   }
   const studioBonus = secondaryTypes.length === 0 ? 0.3 : 0;
@@ -298,8 +305,10 @@ function scoreTrack(row: TrackRow, queryKey: string, tokens: string[], artistTok
     tier = 3.5;
   } else if (allTokensIn(tokens, `${row.title} ${row.artist_name}`)) {
     tier = 2.5;
+  } else if (row.folded && allTokensIn(tokens, `${row.title} ${row.artist_name} ${row.folded}`)) {
+    tier = 2.0;
   }
-  if (artistTokens.length > 0 && allTokensIn(artistTokens, row.artist_name)) {
+  if (artistTokens.length > 0 && allTokensIn(artistTokens, `${row.artist_name} ${row.folded}`)) {
     tier += 2.5;
   }
   return tier + popScore(row.listeners);
@@ -331,6 +340,7 @@ function toAlbumRow(raw: RawRow): AlbumRow {
     secondary_types: asString(raw.secondary_types, "[]"),
     release_date: asNullableString(raw.release_date),
     cover: asNullableString(raw.cover),
+    folded: asString(raw.folded),
     listeners: asNumber(raw.listeners),
   };
 }
@@ -346,6 +356,7 @@ function toTrackRow(raw: RawRow): TrackRow {
     album_title: asString(raw.album_title),
     cover: asNullableString(raw.cover),
     duration_ms: asNullableNumber(raw.duration_ms),
+    folded: asString(raw.folded),
     listeners: asNumber(raw.listeners),
   };
 }
@@ -443,19 +454,19 @@ function searchAlbums(db: DatabaseSync, query: string, limit: number, artist = "
   addRows(
     db
       .prepare(
-        `SELECT id, title, title_key, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
+        `SELECT id, title, title_key, artist_id, artist_name, type, secondary_types, release_date, cover, folded, listeners
          FROM albums WHERE title_key = ? ORDER BY rowid ASC LIMIT ?`,
       )
       .all(queryKey, EXACT_WINDOW) as RawRow[],
   );
 
-  const titleFts = buildFtsMatch(query, artist ? "title" : undefined);
-  const artistFts = artist ? buildFtsMatch(artist, "artist_name") : null;
+  const titleFts = buildFtsMatch(query, artist ? "{title folded}" : undefined);
+  const artistFts = artist ? buildFtsMatch(artist, "{artist_name folded}") : null;
   if (titleFts && artistFts) {
     addRows(
       runFts(
         db,
-        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.listeners
+        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.folded, a.listeners
          FROM albums_fts f JOIN albums a ON a.rowid = f.rowid
          WHERE albums_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
         `(${titleFts}) AND (${artistFts})`,
@@ -469,7 +480,7 @@ function searchAlbums(db: DatabaseSync, query: string, limit: number, artist = "
     addRows(
       runFts(
         db,
-        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.listeners
+        `SELECT a.id, a.title, a.title_key, a.artist_id, a.artist_name, a.type, a.secondary_types, a.release_date, a.cover, a.folded, a.listeners
          FROM albums_fts f JOIN albums a ON a.rowid = f.rowid
          WHERE albums_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
         generalFts,
@@ -518,19 +529,19 @@ function searchTracks(db: DatabaseSync, query: string, limit: number, artist = "
   addRows(
     db
       .prepare(
-        `SELECT id, title, title_key, artist_id, artist_name, album_id, album_title, cover, duration_ms, listeners
+        `SELECT id, title, title_key, artist_id, artist_name, album_id, album_title, cover, duration_ms, folded, listeners
          FROM tracks WHERE title_key = ? ORDER BY rowid ASC LIMIT ?`,
       )
       .all(queryKey, EXACT_WINDOW) as RawRow[],
   );
 
-  const titleFts = artist ? buildFtsMatch(query, "title") : null;
-  const artistFts = artist ? buildFtsMatch(artist, "artist_name") : null;
+  const titleFts = artist ? buildFtsMatch(query, "{title folded}") : null;
+  const artistFts = artist ? buildFtsMatch(artist, "{artist_name folded}") : null;
   if (titleFts && artistFts) {
     addRows(
       runFts(
         db,
-        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.listeners
+        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.folded, t.listeners
          FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
          WHERE tracks_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
         `(${titleFts}) AND (${artistFts})`,
@@ -544,7 +555,7 @@ function searchTracks(db: DatabaseSync, query: string, limit: number, artist = "
     addRows(
       runFts(
         db,
-        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.listeners
+        `SELECT t.id, t.title, t.title_key, t.artist_id, t.artist_name, t.album_id, t.album_title, t.cover, t.duration_ms, t.folded, t.listeners
          FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
          WHERE tracks_fts MATCH ? ORDER BY f.rowid ASC LIMIT ?`,
         fts,

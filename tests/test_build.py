@@ -380,6 +380,154 @@ class BuildChurnTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_preferred_name_and_album_document_localize_non_latin_and_dedup_credits(self):
+        self.assertEqual(self.build.preferred_name("大橋純子", "Junko Ohashi"), ("Junko Ohashi", ["大橋純子"]))
+        self.assertEqual(self.build.preferred_name("Björk", "Bjork"), ("Björk", []))
+        self.assertEqual(self.build.preferred_name("テレフォン・ナンバー", None, "Telephone Number"), ("Telephone Number", ["テレフォン・ナンバー"]))
+
+        doc = self.build.album_document(
+            {
+                "id": mbid(100),
+                "title": "魔法のレシピ",
+                "englishtitle": "Magic Recipe",
+                "artistid": mbid(1),
+                "artists": [
+                    {
+                        "id": mbid(1),
+                        "artistname": "大橋純子",
+                        "englishname": "Junko Ohashi",
+                        "sortname": "Ohashi, Junko",
+                        "artistaliases": ["Ohashi Junko"],
+                    }
+                ],
+                "releases": [
+                    {
+                        "id": mbid(200),
+                        "status": "Official",
+                        "releasedate": "1981-05-25",
+                        "tracks": [
+                            {
+                                "id": mbid(300),
+                                "recordingid": mbid(400),
+                                "artistid": mbid(1),
+                                "trackname": "テレフォン・ナンバー",
+                                "recordingname": "Telephone Number",
+                                "englishname": "Telephone Number",
+                                "trackposition": 1,
+                                "mediumnumber": 1,
+                                "durationms": 244000,
+                                "credits": [{"id": mbid(1), "name": "大橋純子", "join": ""}],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {mbid(1): "Junko Ohashi"},
+        )
+        self.assertEqual(doc["title"], "Magic Recipe")
+        self.assertIn("魔法のレシピ", doc["aliases"])
+        self.assertEqual(doc["artists"][0]["name"], "Junko Ohashi")
+        self.assertIn("大橋純子", doc["artists"][0]["aliases"])
+        track = doc["releases"][0]["tracks"][0]
+        self.assertEqual(track["title"], "Telephone Number")
+        self.assertNotIn("credits", track)
+
+    def test_search_folded_includes_cross_script_aliases_and_skips_latin_only(self):
+        import search_index
+
+        jp_folded = search_index.search_folded(
+            ("Telephone Number", "Junko Ohashi"),
+            (
+                ("Telephone Number", ["テレフォン・ナンバー", "Telephone Number"]),
+                ("Junko Ohashi", ["大橋純子", "Ohashi Junko", "JUNKO OHASHI"]),
+            ),
+        )
+        self.assertIn("テレフォン・ナンバー", jp_folded)
+        self.assertIn("テレフォンナンバー", jp_folded)
+        self.assertIn("大橋純子", jp_folded)
+
+        latin_folded = search_index.search_folded(
+            ("OK Computer", "Radiohead"),
+            (("OK Computer", []), ("Radiohead", ["On a Friday", "Radio Head"])),
+        )
+        self.assertEqual(latin_folded, "")
+
+    def test_localize_names_updates_duckdb_in_place(self):
+        import localize_names
+
+        con = self.build.connect()
+        try:
+            for name in ("core", "artist_albums", "summaries", "credits", "recordings", "album_docs"):
+                _, columns = self.build.SCHEMAS[name]
+                spec = ", ".join(f'"{col}" {kind}' for col, kind in columns.items())
+                con.execute(f"CREATE TABLE {name} ({spec}{self.build.EXTRA_COLUMNS.get(name, '')})")
+
+            con.execute(
+                "INSERT INTO core VALUES (?, ?, NULL, [], ?)",
+                (mbid(1), "大橋純子", json.dumps({"id": mbid(1), "name": "大橋純子", "sortName": "Ohashi, Junko", "aliases": []})),
+            )
+            con.execute("INSERT INTO artist_albums VALUES (?, ?)", (mbid(1), mbid(10)))
+            con.execute(
+                "INSERT INTO summaries VALUES (?, ?, 'Album', [], ['Official'], '1981-05-25', NULL, NULL, 1, ?, ?, false)",
+                (mbid(10), "ティー・フォー・ティアーズ", mbid(1), [mbid(1)]),
+            )
+            con.execute("INSERT INTO credits VALUES (?, ?)", (mbid(1), mbid(10)))
+            con.execute(
+                "INSERT INTO recordings VALUES (?, ?, ?, 244000, ?, true)",
+                (mbid(20), "テレフォン・ナンバー", mbid(10), mbid(1)),
+            )
+            album_doc = {
+                "id": mbid(10),
+                "title": "ティー・フォー・ティアーズ",
+                "aliases": [],
+                "artists": [{"id": mbid(1), "name": "大橋純子", "aliases": []}],
+                "releases": [
+                    {
+                        "id": mbid(30),
+                        "tracks": [
+                            {
+                                "id": mbid(40),
+                                "recordingId": mbid(20),
+                                "title": "テレフォン・ナンバー",
+                                "artistId": mbid(1),
+                                "credits": [{"id": mbid(1), "name": "大橋純子", "join": ""}],
+                            }
+                        ],
+                    }
+                ],
+            }
+            con.execute(
+                "INSERT INTO album_docs (rg, doc, aliases, dirty) VALUES (?, ?, [], false)",
+                (mbid(10), json.dumps(album_doc, ensure_ascii=False)),
+            )
+
+            counts = localize_names.apply_localization(
+                con,
+                artist_en={mbid(1): "Junko Ohashi"},
+                rg_en={mbid(10): "Tea For Tears"},
+                rg_aliases={},
+                rec_en={mbid(20): "Telephone Number"},
+                rec_aliases={},
+                rec_latin={},
+            )
+            self.assertEqual(counts, {"artists": 1, "summaries": 1, "recordings": 1, "album_docs": 1})
+            self.assertEqual(con.execute("SELECT name FROM core").fetchone()[0], "Junko Ohashi")
+            self.assertEqual(con.execute("SELECT title FROM summaries").fetchone()[0], "Tea For Tears")
+            self.assertEqual(con.execute("SELECT title FROM recordings").fetchone()[0], "Telephone Number")
+            self.assertIn("テレフォン・ナンバー", con.execute("SELECT aliases FROM recording_aliases").fetchone()[0])
+            self.assertIn("ティー・フォー・ティアーズ", con.execute("SELECT aliases FROM album_aliases").fetchone()[0])
+
+            doc_str, dirty = con.execute("SELECT doc, dirty FROM album_docs").fetchone()
+            self.assertTrue(dirty)
+            updated = json.loads(doc_str)
+            self.assertEqual(updated["title"], "Tea For Tears")
+            self.assertEqual(updated["artists"][0]["name"], "Junko Ohashi")
+            self.assertIn("大橋純子", updated["artists"][0]["aliases"])
+            self.assertEqual(updated["releases"][0]["tracks"][0]["title"], "Telephone Number")
+            self.assertNotIn("credits", updated["releases"][0]["tracks"][0])
+        finally:
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

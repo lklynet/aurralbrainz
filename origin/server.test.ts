@@ -103,6 +103,19 @@ function createTestEnv(rateLimitPerMin = 0) {
     null,
     300000,
   );
+  ad.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "a-jp",
+    "Junko Ohashi",
+    "junkoohashi",
+    "Ohashi, Junko",
+    "Person",
+    "",
+    '["city pop"]',
+    '["大橋純子"]',
+    "",
+    null,
+    80000,
+  );
   ad.close();
   applyDeltaFile(dir, "artists", artistsDelta, 0);
 
@@ -128,6 +141,19 @@ function createTestEnv(rateLimitPerMin = 0) {
     "",
     400000,
   );
+  ald.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "rg-jp",
+    "Tea For Tears",
+    "teafortears",
+    "a-jp",
+    "Junko Ohashi",
+    "Album",
+    "[]",
+    "1981-05-25",
+    null,
+    "大橋純子",
+    20000,
+  );
   ald.close();
   applyDeltaFile(dir, "albums", albumsDelta, 0);
 
@@ -152,6 +178,19 @@ function createTestEnv(rateLimitPerMin = 0) {
     383000,
     "",
     350000,
+  );
+  td.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "rec-jp",
+    "Telephone Number",
+    "telephonenumber",
+    "a-jp",
+    "Junko Ohashi",
+    "rg-jp",
+    "Tea For Tears",
+    null,
+    244000,
+    "テレフォンナンバー テレフォン・ナンバー 大橋純子",
+    60000,
   );
   td.close();
   applyDeltaFile(dir, "tracks", tracksDelta, 0);
@@ -293,6 +332,37 @@ describe("aurral-data origin server", () => {
 
     const removed = await (await fetch(`${baseUrl}/v1/search/artist?q=bjork`)).json() as { artists: { name: string }[] };
     assert.equal(removed.artists.length, 0);
+  });
+
+  it("matches localized non-Latin artists, albums, and tracks across scripts", async () => {
+    const { baseUrl } = await createTestEnv();
+
+    for (const q of ["junko ohashi", "大橋純子"]) {
+      const res = (await (await fetch(`${baseUrl}/v1/search?q=${encodeURIComponent(q)}`)).json()) as {
+        artists: { id: string; name: string }[];
+        albums: { id: string; title: string }[];
+        tracks: { recordingId: string; title: string }[];
+      };
+      assert.equal(res.artists[0]?.name, "Junko Ohashi", `artist for ${q}`);
+      assert.equal(res.albums[0]?.title, "Tea For Tears", `album for ${q}`);
+      assert.equal(res.tracks[0]?.title, "Telephone Number", `track for ${q}`);
+    }
+
+    for (const [q, artist] of [
+      ["telephone number", "junko ohashi"],
+      ["テレフォン", "大橋純子"],
+      ["テレフォン・ナンバー", "junko ohashi"],
+      ["telephone number", "大橋純子"],
+    ]) {
+      const url = `${baseUrl}/v1/search/track?q=${encodeURIComponent(q)}&artist=${encodeURIComponent(artist)}`;
+      const res = (await (await fetch(url)).json()) as { tracks: { recordingId: string; title: string }[] };
+      assert.equal(res.tracks[0]?.recordingId, "rec-jp", `track for ${q} / ${artist}`);
+    }
+
+    const albumRes = (await (
+      await fetch(`${baseUrl}/v1/search/album?q=${encodeURIComponent("tea for tears")}&artist=${encodeURIComponent("大橋純子")}`)
+    ).json()) as { albums: { id: string }[] };
+    assert.equal(albumRes.albums[0]?.id, "rg-jp");
   });
 
   it("enforces per-IP rate limiting on search routes", async () => {
