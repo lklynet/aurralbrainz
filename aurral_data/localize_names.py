@@ -10,7 +10,6 @@ from build import LATIN_RE, clean, clean_list, connect, log, preferred_name
 
 DSN = os.environ.get("MUSICBRAINZ_DSN", "postgresql://musicbrainz:musicbrainz@127.0.0.1:5432/musicbrainz_db")
 PG_BATCH = 20_000
-ALBUM_BATCH = 10_000
 
 
 async def fetch_pg_localization(non_latin_recordings: list[str]) -> tuple[
@@ -134,25 +133,26 @@ def apply_localization(
     con.execute("DROP TABLE en_artists")
 
     artist_updates: list[tuple[str, str, str]] = []
-    changed_artists: dict[str, tuple[str, str]] = {}
+    localized_artists: dict[str, str] = {}
     for mbid, old_name, doc_str, en_name in artist_rows:
         resolved, extra = preferred_name(old_name, en_name)
-        if resolved == clean(old_name):
-            continue
-        doc = json.loads(doc_str)
-        doc["name"] = resolved
-        doc["aliases"] = clean_list([*(doc.get("aliases") or []), *extra])
-        if not clean(doc.get("sortName")):
-            doc["sortName"] = resolved
-        artist_updates.append((mbid, resolved, json.dumps(doc, ensure_ascii=False)))
-        changed_artists[mbid] = (old_name, resolved)
+        if resolved != clean(old_name):
+            doc = json.loads(doc_str)
+            doc["name"] = resolved
+            doc["aliases"] = clean_list([*(doc.get("aliases") or []), *extra])
+            if not clean(doc.get("sortName")):
+                doc["sortName"] = resolved
+            artist_updates.append((mbid, resolved, json.dumps(doc, ensure_ascii=False)))
+            localized_artists[mbid] = resolved
+        elif clean(old_name) == clean(en_name) and LATIN_RE.search(old_name or ""):
+            localized_artists[mbid] = clean(old_name)
 
     if artist_updates:
         con.execute("CREATE OR REPLACE TEMP TABLE upd_core (id UUID, name VARCHAR, doc VARCHAR)")
         con.executemany("INSERT INTO upd_core VALUES (?, ?, ?)", artist_updates)
         con.execute("UPDATE core SET name = u.name, doc = u.doc FROM upd_core u WHERE core.id = u.id")
         con.execute("DROP TABLE upd_core")
-    log(f"localize: updated {len(artist_updates)} artists in core")
+    log(f"localize: updated {len(artist_updates)} artists in core ({len(localized_artists)} total localized)")
 
     con.execute("CREATE OR REPLACE TEMP TABLE en_rgs (rg UUID, en VARCHAR)")
     if rg_en:
@@ -164,21 +164,24 @@ def apply_localization(
     """).fetchall()
     con.execute("DROP TABLE en_rgs")
 
-    changed_rgs: dict[str, tuple[str, str]] = {}
+    changed_rgs: dict[str, str] = {}
+    localized_rgs: dict[str, str] = {}
     for rg, old_title, en_title in rg_rows:
         resolved, extra = preferred_name(old_title, en_title)
-        if resolved == clean(old_title):
-            continue
-        changed_rgs[rg] = (old_title, resolved)
-        if extra:
-            rg_aliases[rg] = clean_list([*rg_aliases.get(rg, []), *extra])
+        if resolved != clean(old_title):
+            changed_rgs[rg] = resolved
+            localized_rgs[rg] = resolved
+            if extra:
+                rg_aliases[rg] = clean_list([*rg_aliases.get(rg, []), *extra])
+        elif clean(old_title) == clean(en_title) and LATIN_RE.search(old_title or ""):
+            localized_rgs[rg] = clean(old_title)
 
     if changed_rgs:
         con.execute("CREATE OR REPLACE TEMP TABLE upd_summaries (rg UUID, title VARCHAR)")
-        con.executemany("INSERT INTO upd_summaries VALUES (?, ?)", [(rg, new) for rg, (_, new) in changed_rgs.items()])
+        con.executemany("INSERT INTO upd_summaries VALUES (?, ?)", list(changed_rgs.items()))
         con.execute("UPDATE summaries SET title = u.title FROM upd_summaries u WHERE summaries.rg = u.rg")
         con.execute("DROP TABLE upd_summaries")
-    log(f"localize: updated {len(changed_rgs)} album titles in summaries")
+    log(f"localize: updated {len(changed_rgs)} album titles in summaries ({len(localized_rgs)} total localized)")
 
     candidate_recs = set(rec_en) | set(rec_latin)
     con.execute("CREATE OR REPLACE TEMP TABLE cand_recs (recording UUID)")
@@ -212,116 +215,179 @@ def apply_localization(
         con.execute("DROP TABLE upd_recs")
     log(f"localize: updated {len(rec_updates)} recording title variants ({len(changed_recs)} recordings)")
 
+    existing_album_aliases: dict[str, list[str]] = {}
+    if con.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' AND table_name = 'album_aliases'"
+    ).fetchone():
+        for rg, aliases in con.execute("SELECT rg::VARCHAR, aliases FROM album_aliases").fetchall():
+            existing_album_aliases[rg] = aliases or []
+    for rg, aliases in existing_album_aliases.items():
+        rg_aliases[rg] = clean_list([*rg_aliases.get(rg, []), *aliases])
+
+    existing_rec_aliases: dict[str, list[str]] = {}
+    if con.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' AND table_name = 'recording_aliases'"
+    ).fetchone():
+        for rec, aliases in con.execute("SELECT recording::VARCHAR, aliases FROM recording_aliases").fetchall():
+            existing_rec_aliases[rec] = aliases or []
+    for rec, aliases in existing_rec_aliases.items():
+        rec_aliases[rec] = clean_list([*rec_aliases.get(rec, []), *aliases])
+
     album_alias_count = write_alias_table(con, "album_aliases", "rg", rg_aliases)
     log(f"localize: album_aliases has {album_alias_count} rows")
 
     rec_alias_count = write_alias_table(con, "recording_aliases", "recording", rec_aliases)
     log(f"localize: recording_aliases has {rec_alias_count} rows")
 
-    affected_rgs: set[str] = set(changed_rgs)
-    if changed_artists:
-        con.execute("CREATE OR REPLACE TEMP TABLE ch_artists (artist UUID)")
-        con.executemany("INSERT INTO ch_artists VALUES (?)", [(a,) for a in changed_artists])
+    rec_resolved: dict[str, str] = {}
+    for rec, title in con.execute("""
+        SELECT DISTINCT r.recording::VARCHAR, r.title
+        FROM recordings r
+        JOIN recording_aliases ra ON ra.recording = r.recording
+        WHERE regexp_matches(r.title, '[A-Za-z\\x{00C0}-\\x{024F}\\x{1E00}-\\x{1EFF}]')
+    """).fetchall():
+        rec_resolved[rec] = title
+
+    affected_rgs: set[str] = set(localized_rgs)
+    if localized_artists:
+        con.execute("CREATE OR REPLACE TEMP TABLE loc_artists (artist UUID)")
+        con.executemany("INSERT INTO loc_artists VALUES (?)", [(a,) for a in localized_artists])
         for (rg,) in con.execute("""
-            SELECT DISTINCT rg::VARCHAR FROM summaries s JOIN ch_artists a ON a.artist = s.artistId
+            SELECT DISTINCT rg::VARCHAR FROM summaries s JOIN loc_artists a ON a.artist = s.artistId
             UNION
-            SELECT DISTINCT rg::VARCHAR FROM artist_albums aa JOIN ch_artists a ON a.artist = aa.artist
+            SELECT DISTINCT rg::VARCHAR FROM artist_albums aa JOIN loc_artists a ON a.artist = aa.artist
             UNION
-            SELECT DISTINCT rg::VARCHAR FROM credits c JOIN ch_artists a ON a.artist = c.artist
+            SELECT DISTINCT rg::VARCHAR FROM credits c JOIN loc_artists a ON a.artist = c.artist
         """).fetchall():
             affected_rgs.add(rg)
-        con.execute("DROP TABLE ch_artists")
+        con.execute("DROP TABLE loc_artists")
 
-    if changed_recs:
-        con.execute("CREATE OR REPLACE TEMP TABLE ch_recs (recording UUID)")
-        con.executemany("INSERT INTO ch_recs VALUES (?)", [(r,) for r in changed_recs])
+    target_recs = changed_recs | set(rec_en) | set(rec_latin) | set(rec_resolved)
+    if target_recs:
+        con.execute("CREATE OR REPLACE TEMP TABLE loc_recs (recording UUID)")
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
+            tmp_recs_path = Path(tmp.name)
+            for rec in target_recs:
+                tmp.write(f'{{"recording":"{rec}"}}\n')
+        try:
+            con.execute(
+                f"INSERT INTO loc_recs SELECT recording FROM read_json('{tmp_recs_path}', "
+                "format='newline_delimited', columns={'recording': 'UUID'})"
+            )
+        finally:
+            if tmp_recs_path.exists():
+                tmp_recs_path.unlink()
         for (rg,) in con.execute(
-            "SELECT DISTINCT r.rg::VARCHAR FROM recordings r JOIN ch_recs c ON c.recording = r.recording"
+            "SELECT DISTINCT r.rg::VARCHAR FROM recordings r JOIN loc_recs c ON c.recording = r.recording"
         ).fetchall():
             affected_rgs.add(rg)
-        con.execute("DROP TABLE ch_recs")
+        con.execute("DROP TABLE loc_recs")
 
-    affected_list = sorted(affected_rgs)
-    log(f"localize: updating {len(affected_list)} affected album_docs")
-
+    log(f"localize: scanning {len(affected_rgs)} candidate album_docs in one pass")
     docs_updated = 0
-    for start in range(0, len(affected_list), ALBUM_BATCH):
-        chunk = affected_list[start : start + ALBUM_BATCH]
-        con.execute("CREATE OR REPLACE TEMP TABLE batch_rgs (rg UUID)")
-        con.executemany("INSERT INTO batch_rgs VALUES (?)", [(rg,) for rg in chunk])
-        rows = con.execute("""
-            SELECT d.rg::VARCHAR, d.doc
-            FROM album_docs d
-            JOIN batch_rgs b ON b.rg = d.rg
-        """).fetchall()
-        con.execute("DROP TABLE batch_rgs")
-
-        batch_updates: list[tuple[str, str]] = []
-        for rg, doc_str in rows:
-            doc = json.loads(doc_str)
-            changed = False
-
-            known_names_by_id: dict[str, set[str]] = {}
-            for artist in doc.get("artists") or []:
-                aid = artist.get("id")
-                old_name = clean(artist.get("name"))
-                if aid in changed_artists:
-                    prev, new = changed_artists[aid]
-                    if old_name != new:
-                        artist["name"] = new
-                        artist["aliases"] = clean_list([*(artist.get("aliases") or []), old_name, prev])
-                        changed = True
-                known = {
-                    n.lower()
-                    for n in [clean(artist.get("name")), old_name, *(artist.get("aliases") or [])]
-                    if n
-                }
-                if aid in changed_artists:
-                    known.add(changed_artists[aid][0].lower())
-                    known.add(changed_artists[aid][1].lower())
-                if aid:
-                    known_names_by_id[aid] = known
-
-            if rg in changed_rgs:
-                old_title, new_title = changed_rgs[rg]
-                cur_title = clean(doc.get("title"))
-                if cur_title != new_title:
-                    doc["title"] = new_title
-                    doc["aliases"] = clean_list([*(doc.get("aliases") or []), cur_title, old_title])
-                    changed = True
-
-            for release in doc.get("releases") or []:
-                for track in release.get("tracks") or []:
-                    rec = clean(track.get("recordingId"))
-                    cur_track = clean(track.get("title"))
-                    if rec:
-                        resolved_track, _ = preferred_name(cur_track, rec_en.get(rec), rec_latin.get(rec))
-                        if resolved_track and resolved_track != cur_track:
-                            track["title"] = resolved_track
-                            changed = True
-                    credits = track.get("credits")
-                    if isinstance(credits, list) and len(credits) == 1:
-                        c0 = credits[0]
-                        artist_id = track.get("artistId")
-                        if c0.get("id") == artist_id:
-                            cname = clean(c0.get("name")).lower()
-                            if cname and cname in known_names_by_id.get(artist_id or "", set()):
-                                track.pop("credits", None)
-                                changed = True
-
-            if changed:
-                batch_updates.append((rg, json.dumps(doc, ensure_ascii=False)))
-
-        if batch_updates:
-            con.execute("CREATE OR REPLACE TEMP TABLE upd_docs (rg UUID, doc VARCHAR)")
-            con.executemany("INSERT INTO upd_docs VALUES (?, ?)", batch_updates)
+    if affected_rgs:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
+            rgs_path = Path(tmp.name)
+            for rg in affected_rgs:
+                tmp.write(f'{{"rg":"{rg}"}}\n')
+        con.execute("CREATE OR REPLACE TEMP TABLE target_rgs (rg UUID)")
+        try:
             con.execute(
-                "UPDATE album_docs SET doc = u.doc, dirty = true FROM upd_docs u WHERE album_docs.rg = u.rg"
+                f"INSERT INTO target_rgs SELECT rg FROM read_json('{rgs_path}', "
+                "format='newline_delimited', columns={'rg': 'UUID'})"
             )
-            con.execute("DROP TABLE upd_docs")
-            docs_updated += len(batch_updates)
-        if (start + ALBUM_BATCH) % 50_000 == 0 or start + ALBUM_BATCH >= len(affected_list):
-            log(f"localize: album_docs {min(start + ALBUM_BATCH, len(affected_list))}/{len(affected_list)} ({docs_updated} changed)")
+        finally:
+            if rgs_path.exists():
+                rgs_path.unlink()
+
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as out_file:
+            upd_path = Path(out_file.name)
+            cursor = con.execute("""
+                SELECT d.rg::VARCHAR, d.doc
+                FROM album_docs d
+                JOIN target_rgs t ON t.rg = d.rg
+            """)
+            scanned = 0
+            while rows := cursor.fetchmany(5_000):
+                for rg, doc_str in rows:
+                    scanned += 1
+                    doc = json.loads(doc_str)
+                    changed = False
+
+                    known_names_by_id: dict[str, set[str]] = {}
+                    for artist in doc.get("artists") or []:
+                        aid = artist.get("id")
+                        old_name = clean(artist.get("name"))
+                        if aid in localized_artists:
+                            resolved_artist, extra_artist = preferred_name(old_name, localized_artists[aid])
+                            if resolved_artist != old_name:
+                                artist["name"] = resolved_artist
+                                artist["aliases"] = clean_list([*(artist.get("aliases") or []), *extra_artist])
+                                changed = True
+                        known = {
+                            n.lower()
+                            for n in [clean(artist.get("name")), old_name, *(artist.get("aliases") or [])]
+                            if n
+                        }
+                        if aid:
+                            known_names_by_id[aid] = known
+
+                    if rg in localized_rgs:
+                        cur_title = clean(doc.get("title"))
+                        resolved_title, extra_title = preferred_name(cur_title, localized_rgs[rg])
+                        if resolved_title != cur_title:
+                            doc["title"] = resolved_title
+                            doc["aliases"] = clean_list([*(doc.get("aliases") or []), *extra_title])
+                            changed = True
+
+                    for release in doc.get("releases") or []:
+                        for track in release.get("tracks") or []:
+                            rec = clean(track.get("recordingId"))
+                            cur_track = clean(track.get("title"))
+                            if rec:
+                                resolved_track, _ = preferred_name(
+                                    cur_track, rec_en.get(rec), rec_latin.get(rec), rec_resolved.get(rec)
+                                )
+                                if resolved_track and resolved_track != cur_track:
+                                    track["title"] = resolved_track
+                                    changed = True
+                            credits = track.get("credits")
+                            if isinstance(credits, list) and len(credits) == 1:
+                                c0 = credits[0]
+                                artist_id = track.get("artistId")
+                                if c0.get("id") == artist_id:
+                                    cname = clean(c0.get("name")).lower()
+                                    if cname and cname in known_names_by_id.get(artist_id or "", set()):
+                                        track.pop("credits", None)
+                                        changed = True
+
+                    if changed:
+                        docs_updated += 1
+                        out_file.write(json.dumps(
+                            {"rg": rg, "doc": json.dumps(doc, ensure_ascii=False)},
+                            separators=(",", ":"),
+                            ensure_ascii=False,
+                        ))
+                        out_file.write("\n")
+                if scanned % 50_000 == 0:
+                    log(f"localize: scanned {scanned}/{len(affected_rgs)} album_docs ({docs_updated} changed)")
+
+        con.execute("DROP TABLE target_rgs")
+        log(f"localize: applying {docs_updated} updated album_docs in one pass")
+        try:
+            if docs_updated:
+                con.execute(
+                    f"CREATE OR REPLACE TEMP TABLE upd_docs AS "
+                    f"SELECT * FROM read_json('{upd_path}', format='newline_delimited', "
+                    f"columns={{'rg': 'UUID', 'doc': 'VARCHAR'}}, maximum_object_size=268435456)"
+                )
+                con.execute(
+                    "UPDATE album_docs SET doc = u.doc, dirty = true FROM upd_docs u WHERE album_docs.rg = u.rg"
+                )
+                con.execute("DROP TABLE upd_docs")
+        finally:
+            if upd_path.exists():
+                upd_path.unlink()
 
     return {
         "artists": len(artist_updates),
