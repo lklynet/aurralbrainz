@@ -459,8 +459,10 @@ class BuildChurnTest(unittest.TestCase):
         self.assertIn("大橋純子", doc["artists"][0]["aliases"])
         track = doc["releases"][0]["tracks"][0]
         self.assertEqual(track["title"], "Telephone Number")
+        self.assertEqual(track["nativeTitle"], "テレフォン・ナンバー")
         self.assertNotIn("credits", track)
         collab = doc["releases"][0]["tracks"][1]
+        self.assertNotIn("nativeTitle", collab)
         self.assertEqual(
             collab["credits"],
             [
@@ -567,6 +569,7 @@ class BuildChurnTest(unittest.TestCase):
             self.assertEqual(updated["artists"][0]["name"], "Junko Ohashi")
             self.assertIn("大橋純子", updated["artists"][0]["aliases"])
             self.assertEqual(updated["releases"][0]["tracks"][0]["title"], "Telephone Number")
+            self.assertEqual(updated["releases"][0]["tracks"][0]["nativeTitle"], "テレフォン・ナンバー")
             self.assertNotIn("credits", updated["releases"][0]["tracks"][0])
 
             con.execute(

@@ -842,7 +842,7 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
     for release in sorted(album.get("releases") or [], key=lambda r: (release_date(r.get("releasedate")) or "9999", r["id"])):
         tracks = []
         for track in sorted(release.get("tracks") or [], key=lambda t: (t.get("mediumnumber") or 0, t.get("trackposition") or 0, t.get("id") or "")):
-            resolved_track, _ = preferred_name(track.get("trackname"), track.get("englishname"), track.get("recordingname"))
+            resolved_track, extra_track_aliases = preferred_name(track.get("trackname"), track.get("englishname"), track.get("recordingname"))
             entry = {
                 "id": clean(track.get("id")), "recordingId": clean(track.get("recordingid")),
                 "oldRecordingIds": clean_list(track.get("oldrecordingids")), "title": resolved_track,
@@ -850,6 +850,8 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
                 "mediumNumber": track.get("mediumnumber"), "durationMs": track.get("durationms"),
                 "artistId": clean(track.get("artistid")) or None,
             }
+            if extra_track_aliases:
+                entry["nativeTitle"] = extra_track_aliases[0]
             credits = localize_credits(track.get("credits") or [], names, local)
             artist_known = known_names_by_id.get(entry["artistId"] or "", set())
             credit_name = clean(credits[0].get("name")) if len(credits) == 1 else ""

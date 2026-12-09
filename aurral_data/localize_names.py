@@ -423,11 +423,13 @@ def apply_localization(
                             rec = clean(track.get("recordingId"))
                             cur_track = clean(track.get("title"))
                             if rec:
-                                resolved_track, _ = preferred_name(
+                                resolved_track, extra_track_aliases = preferred_name(
                                     cur_track, rec_en.get(rec), rec_latin.get(rec), rec_resolved.get(rec)
                                 )
                                 if resolved_track and resolved_track != cur_track:
                                     track["title"] = resolved_track
+                                    if extra_track_aliases and not clean(track.get("nativeTitle")):
+                                        track["nativeTitle"] = extra_track_aliases[0]
                                     changed = True
                             credits = track.get("credits")
                             if isinstance(credits, list) and credits:
