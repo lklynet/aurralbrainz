@@ -190,6 +190,30 @@ def preferred_name(native: str, *candidates: str | None) -> tuple[str, list[str]
     return base, []
 
 
+def localize_credits(
+    credits: list[dict],
+    localized_by_id: dict[str, str],
+    local_names: dict[str, str] | None = None,
+) -> list[dict]:
+    result: list[dict] = []
+    for credit in credits:
+        if not isinstance(credit, dict):
+            result.append(credit)
+            continue
+        cid = clean(credit.get("id"))
+        cname = clean(credit.get("name"))
+        resolved, _ = preferred_name(
+            cname,
+            localized_by_id.get(cid),
+            (local_names or {}).get(cid),
+        )
+        if resolved and resolved != cname:
+            result.append({**credit, "name": resolved})
+        else:
+            result.append(credit)
+    return result
+
+
 def origin_url(url: str) -> str | None:
     wm = WIKIMEDIA_FILEPATH_RE.match(url)
     if wm:
@@ -770,7 +794,7 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
                 "mediumNumber": track.get("mediumnumber"), "durationMs": track.get("durationms"),
                 "artistId": clean(track.get("artistid")) or None,
             }
-            credits = track.get("credits") or []
+            credits = localize_credits(track.get("credits") or [], names, local)
             artist_known = known_names_by_id.get(entry["artistId"] or "", set())
             credit_name = clean(credits[0].get("name")) if len(credits) == 1 else ""
             plain = (

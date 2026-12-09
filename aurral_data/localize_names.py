@@ -7,7 +7,7 @@ from pathlib import Path
 import asyncpg
 
 import build
-from build import LATIN_RE, clean, clean_list, connect, log, preferred_name
+from build import LATIN_RE, clean, clean_list, connect, localize_credits, log, preferred_name
 
 DSN = os.environ.get("MUSICBRAINZ_DSN", "postgresql://musicbrainz:musicbrainz@127.0.0.1:5432/musicbrainz_db")
 PG_BATCH = 20_000
@@ -325,9 +325,9 @@ def apply_localization(
         con.execute("DROP TABLE nl_recs")
 
     affected_rgs: set[str] = set(changed_rgs)
-    if changed_artists:
+    if localized_artists:
         con.execute("CREATE OR REPLACE TEMP TABLE loc_artists (artist UUID)")
-        con.executemany("INSERT INTO loc_artists VALUES (?)", [(a,) for a in changed_artists])
+        con.executemany("INSERT INTO loc_artists VALUES (?)", [(a,) for a in localized_artists])
         for (rg,) in con.execute("""
             SELECT DISTINCT rg::VARCHAR FROM summaries s JOIN loc_artists a ON a.artist = s.artistId
             UNION
@@ -390,6 +390,7 @@ def apply_localization(
                     changed = False
 
                     known_names_by_id: dict[str, set[str]] = {}
+                    local_artist_names: dict[str, str] = {}
                     for artist in doc.get("artists") or []:
                         aid = artist.get("id")
                         old_name = clean(artist.get("name"))
@@ -406,6 +407,8 @@ def apply_localization(
                         }
                         if aid:
                             known_names_by_id[aid] = known
+                            if clean(artist.get("name")):
+                                local_artist_names[aid] = clean(artist.get("name"))
 
                     if rg in localized_rgs:
                         cur_title = clean(doc.get("title"))
@@ -427,14 +430,20 @@ def apply_localization(
                                     track["title"] = resolved_track
                                     changed = True
                             credits = track.get("credits")
-                            if isinstance(credits, list) and len(credits) == 1:
-                                c0 = credits[0]
-                                artist_id = track.get("artistId")
-                                if c0.get("id") == artist_id:
-                                    cname = clean(c0.get("name")).lower()
-                                    if cname and cname in known_names_by_id.get(artist_id or "", set()):
-                                        track.pop("credits", None)
-                                        changed = True
+                            if isinstance(credits, list) and credits:
+                                localized = localize_credits(credits, localized_artists, local_artist_names)
+                                if localized != credits:
+                                    track["credits"] = localized
+                                    credits = localized
+                                    changed = True
+                                if len(credits) == 1:
+                                    c0 = credits[0]
+                                    artist_id = track.get("artistId")
+                                    if c0.get("id") == artist_id:
+                                        cname = clean(c0.get("name")).lower()
+                                        if cname and cname in known_names_by_id.get(artist_id or "", set()):
+                                            track.pop("credits", None)
+                                            changed = True
 
                     if changed:
                         docs_updated += 1

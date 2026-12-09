@@ -417,12 +417,41 @@ class BuildChurnTest(unittest.TestCase):
                                 "mediumnumber": 1,
                                 "durationms": 244000,
                                 "credits": [{"id": mbid(1), "name": "大橋純子", "join": ""}],
-                            }
+                            },
+                            {
+                                "id": mbid(301),
+                                "recordingid": mbid(401),
+                                "artistid": mbid(1),
+                                "trackname": "DEAR BREEZE",
+                                "recordingname": "DEAR BREEZE",
+                                "englishname": None,
+                                "trackposition": 2,
+                                "mediumnumber": 1,
+                                "durationms": 241000,
+                                "credits": [
+                                    {"id": mbid(1), "name": "大橋純子", "joinPhrase": " & "},
+                                    {"id": mbid(2), "name": "オメガトライブ", "joinPhrase": ""},
+                                ],
+                            },
+                            {
+                                "id": mbid(302),
+                                "recordingid": mbid(402),
+                                "artistid": mbid(2),
+                                "trackname": "Navigator",
+                                "recordingname": "Navigator",
+                                "englishname": None,
+                                "trackposition": 3,
+                                "mediumnumber": 1,
+                                "durationms": 250000,
+                                "credits": [
+                                    {"id": mbid(2), "name": "1986 OMEGA TRIBE", "joinPhrase": ""},
+                                ],
+                            },
                         ],
                     }
                 ],
             },
-            {mbid(1): "Junko Ohashi"},
+            {mbid(1): "Junko Ohashi", mbid(2): "Omega Tribe"},
         )
         self.assertEqual(doc["title"], "Magic Recipe")
         self.assertIn("魔法のレシピ", doc["aliases"])
@@ -431,6 +460,19 @@ class BuildChurnTest(unittest.TestCase):
         track = doc["releases"][0]["tracks"][0]
         self.assertEqual(track["title"], "Telephone Number")
         self.assertNotIn("credits", track)
+        collab = doc["releases"][0]["tracks"][1]
+        self.assertEqual(
+            collab["credits"],
+            [
+                {"id": mbid(1), "name": "Junko Ohashi", "joinPhrase": " & "},
+                {"id": mbid(2), "name": "Omega Tribe", "joinPhrase": ""},
+            ],
+        )
+        latin_alias_credit = doc["releases"][0]["tracks"][2]
+        self.assertEqual(
+            latin_alias_credit["credits"],
+            [{"id": mbid(2), "name": "1986 OMEGA TRIBE", "joinPhrase": ""}],
+        )
 
     def test_search_folded_includes_cross_script_aliases_and_skips_latin_only(self):
         import search_index
@@ -526,6 +568,66 @@ class BuildChurnTest(unittest.TestCase):
             self.assertIn("大橋純子", updated["artists"][0]["aliases"])
             self.assertEqual(updated["releases"][0]["tracks"][0]["title"], "Telephone Number")
             self.assertNotIn("credits", updated["releases"][0]["tracks"][0])
+
+            con.execute(
+                "INSERT INTO core VALUES (?, ?, NULL, [], ?)",
+                (mbid(2), "Omega Tribe", json.dumps({"id": mbid(2), "name": "Omega Tribe", "sortName": "Omega Tribe", "aliases": ["オメガトライブ"]})),
+            )
+            con.execute("INSERT INTO artist_albums VALUES (?, ?)", (mbid(1), mbid(11)))
+            con.execute(
+                "INSERT INTO summaries VALUES (?, ?, 'Album', [], ['Official'], '1985-07-01', NULL, NULL, 1, ?, ?, false)",
+                (mbid(11), "ANOTHER SUMMER", mbid(1), [mbid(1), mbid(2)]),
+            )
+            con.execute("INSERT INTO credits VALUES (?, ?)", (mbid(1), mbid(11)))
+            con.execute("INSERT INTO credits VALUES (?, ?)", (mbid(2), mbid(11)))
+            collab_doc = {
+                "id": mbid(11),
+                "title": "ANOTHER SUMMER",
+                "aliases": [],
+                "artists": [{"id": mbid(1), "name": "Junko Ohashi", "aliases": ["大橋純子"]}],
+                "releases": [
+                    {
+                        "id": mbid(31),
+                        "tracks": [
+                            {
+                                "id": mbid(41),
+                                "recordingId": mbid(21),
+                                "title": "DEAR BREEZE",
+                                "artistId": mbid(1),
+                                "credits": [
+                                    {"id": mbid(1), "name": "大橋純子", "joinPhrase": " & "},
+                                    {"id": mbid(2), "name": "オメガトライブ", "joinPhrase": ""},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+            con.execute(
+                "INSERT INTO album_docs (rg, doc, aliases, dirty) VALUES (?, ?, [], false)",
+                (mbid(11), json.dumps(collab_doc, ensure_ascii=False)),
+            )
+            second_counts = localize_names.apply_localization(
+                con,
+                artist_en={mbid(1): "Junko Ohashi", mbid(2): "Omega Tribe"},
+                rg_en={},
+                rg_aliases={},
+                rec_en={},
+                rec_aliases={},
+                rec_latin={},
+            )
+            self.assertEqual(second_counts["album_docs"], 1)
+            collab_str, collab_dirty = con.execute(
+                "SELECT doc, dirty FROM album_docs WHERE rg = ?", [mbid(11)]
+            ).fetchone()
+            self.assertTrue(collab_dirty)
+            self.assertEqual(
+                json.loads(collab_str)["releases"][0]["tracks"][0]["credits"],
+                [
+                    {"id": mbid(1), "name": "Junko Ohashi", "joinPhrase": " & "},
+                    {"id": mbid(2), "name": "Omega Tribe", "joinPhrase": ""},
+                ],
+            )
         finally:
             con.close()
 
