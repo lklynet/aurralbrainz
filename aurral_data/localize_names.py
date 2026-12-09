@@ -414,13 +414,14 @@ def apply_localization(
                     f"columns={{'rg': 'UUID', 'doc': 'VARCHAR'}}, maximum_object_size=268435456)"
                 )
                 try:
-                    chunk_size = 50_000
+                    chunk_size = 25_000
                     for offset in range(0, docs_updated, chunk_size):
                         con.execute(
                             f"UPDATE album_docs SET doc = u.doc, dirty = true "
                             f"FROM (SELECT rg, doc FROM _localize_upd_docs LIMIT {chunk_size} OFFSET {offset}) u "
                             f"WHERE album_docs.rg = u.rg"
                         )
+                        con.execute("CHECKPOINT")
                         log(f"localize: applied {min(offset + chunk_size, docs_updated)}/{docs_updated} album_docs")
                 finally:
                     con.execute("DROP TABLE IF EXISTS _localize_upd_docs")
