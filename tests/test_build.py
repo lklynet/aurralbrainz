@@ -439,12 +439,13 @@ class BuildChurnTest(unittest.TestCase):
             ("Telephone Number", "Junko Ohashi"),
             (
                 ("Telephone Number", ["テレフォン・ナンバー", "Telephone Number"]),
-                ("Junko Ohashi", ["大橋純子", "Ohashi Junko", "JUNKO OHASHI"]),
+                ("Junko Ohashi", ["大橋 純子", "大橋純子", "Ohashi Junko", "JUNKO OHASHI"]),
             ),
         )
         self.assertIn("テレフォン・ナンバー", jp_folded)
         self.assertIn("テレフォンナンバー", jp_folded)
         self.assertIn("大橋純子", jp_folded)
+        self.assertIn("大橋 純子", jp_folded)
 
         latin_folded = search_index.search_folded(
             ("OK Computer", "Radiohead"),

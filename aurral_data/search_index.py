@@ -113,6 +113,11 @@ def folded_tokens(*texts: str) -> str:
     for text in texts:
         if not text:
             continue
+        if any(ch.isspace() for ch in text) and has_non_latin_letter(text):
+            joined = fold_key(text)
+            if joined and joined not in seen:
+                seen.add(joined)
+                extras.append(joined)
         for token in text.split():
             if not WORD_PUNCT_RE.search(token):
                 continue
