@@ -50,10 +50,46 @@ class BuildChurnTest(unittest.TestCase):
             {"target": "https://www.deezer.com/album/21"},
         ]}), [])
         self.assertEqual(artwork.document_sources("artist", {"links": [
-            {"target": "https://www.deezer.com/artist/11"},
-            {"target": "https://www.deezer.com/en/artist/11"},
-            {"target": "https://www.deezer.com/artist/21"},
-        ]}), [])
+            {"target": "https://www.deezer.com/artist/323887691"},
+            {"target": "https://www.deezer.com/en/artist/399"},
+            {"target": "https://www.deezer.com/artist/399"},
+        ]}), [
+            artwork.Source("artist", "deezer", "399"),
+            artwork.Source("artist", "deezer", "323887691"),
+        ])
+
+    def test_multi_deezer_artist_picks_highest_fan_count(self):
+        import catalog_artwork as artwork
+
+        con = self.build.connect()
+        self.addCleanup(con.close)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE enrichment (mbid TEXT PRIMARY KEY, overview TEXT, images TEXT NOT NULL)")
+        db.execute("CREATE TABLE catalog_artwork_checked (mbid TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)")
+        con.execute("CREATE TABLE core (id UUID, image VARCHAR, doc VARCHAR)")
+        con.execute("CREATE TABLE artist_stats (artist UUID, listeners BIGINT)")
+        con.execute("INSERT INTO core VALUES (?, ?, ?)", (mbid(1), "https://assets.fanart.tv/fanart/old.jpg", json.dumps({
+            "images": [{"kind": "Poster", "url": "https://assets.fanart.tv/fanart/old.jpg"}],
+            "links": [
+                {"target": "https://www.deezer.com/artist/323887691"},
+                {"target": "https://www.deezer.com/artist/399"},
+            ],
+        })))
+        con.execute("INSERT INTO artist_stats VALUES (?, ?)", (mbid(1), 500000))
+
+        dup_img = "https://cdn-images.dzcdn.net/images/artist/111/1000x1000-000000-80-0-0.jpg"
+        real_img = "https://cdn-images.dzcdn.net/images/artist/222/1000x1000-000000-80-0-0.jpg"
+
+        def lookup(source):
+            if source.identifier == "399":
+                return artwork.artwork_result(source, {"id": 399, "picture_xl": real_img, "nb_fan": 4500000})
+            return artwork.artwork_result(source, {"id": 323887691, "picture_xl": dup_img, "nb_fan": 12})
+
+        updates, requested = artwork.collect(con, db, "artist", 5, lookup, lambda _: None)
+        self.assertEqual(requested, 2)
+        artwork.apply(con, "artist", updates)
+        self.assertEqual(con.execute("SELECT image FROM core").fetchone()[0], real_img)
 
     def test_catalog_artwork_fills_missing_images_and_survives_reingest(self):
         import catalog_artwork as artwork

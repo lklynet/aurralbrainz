@@ -57,6 +57,11 @@ def document_sources(kind: str, doc: dict) -> list[Source]:
     matches = sources(kind, doc.get("artworkLinks") or [])
     if not matches:
         matches = sources(kind, [link["target"] for link in doc.get("links") or []])
+    if kind == "artist":
+        deezer = [match for match in matches if match.provider == "deezer"]
+        if len(deezer) > 5:
+            return []
+        return sorted(deezer, key=lambda source: int(source.identifier))
     for provider in ("deezer", "apple"):
         if len({match.identifier for match in matches if match.provider == provider}) > 1:
             return []
@@ -85,7 +90,13 @@ def artwork_url(source: Source, payload: dict) -> str | None:
     return None
 
 
-def fetch(source: Source) -> str | None:
+def artwork_result(source: Source, payload: dict) -> tuple[str | None, int]:
+    url = artwork_url(source, payload)
+    fans = int(payload.get("nb_fan") or 0) if (source.provider == "deezer" and source.kind == "artist" and isinstance(payload, dict)) else 0
+    return url, fans
+
+
+def fetch(source: Source) -> tuple[str | None, int]:
     request = Request(source.endpoint, headers={"User-Agent": "aurral-data/1.0 (https://data.aurral.org)"})
     for attempt in range(4):
         try:
@@ -95,15 +106,20 @@ def fetch(source: Source) -> str | None:
                 if attempt < 3:
                     time.sleep(2.0 * (2**attempt))
                     continue
-            return artwork_url(source, payload)
+            return artwork_result(source, payload)
         except HTTPError as error:
             if error.code == 404:
-                return None
+                return None, 0
             if error.code in (429, 500, 502, 503, 504) and attempt < 3:
                 time.sleep(2.0 * (2**attempt))
                 continue
             raise
-    return None
+        except (URLError, TimeoutError):
+            if attempt < 3:
+                time.sleep(2.0 * (2**attempt))
+                continue
+            raise
+    return None, 0
 
 
 def candidates(con, kind: str):
@@ -156,6 +172,8 @@ def collect(con, db, kind, budget, lookup=fetch, pause=time.sleep):
             if not any(source.provider not in unavailable for source in links):
                 continue
             retry = 30 * DAY
+            artist_hits: list[tuple[int, int, str]] = []
+            chosen_url: str | None = None
             for source in links:
                 if source.provider in unavailable:
                     retry = DAY
@@ -173,23 +191,33 @@ def collect(con, db, kind, budget, lookup=fetch, pause=time.sleep):
                     last_request[source.provider] = time.monotonic()
                     remaining -= 1
                     try:
-                        results[source] = lookup(source)
+                        looked = lookup(source)
+                        results[source] = looked if isinstance(looked, tuple) else (looked, 0)
                     except (URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as error:
                         unavailable.add(source.provider)
                         retry = DAY
                         log(f"catalog artwork: {source.provider} unavailable ({error})")
                         continue
-                if url := results[source]:
-                    saved_images.append({"CoverType": kind_label, "Url": url})
-                    db.execute("""
-                        INSERT INTO enrichment (mbid, overview, images) VALUES (?, NULL, ?)
-                        ON CONFLICT (mbid) DO UPDATE SET images = excluded.images
-                    """, (mbid, json.dumps(saved_images)))
-                    db.execute("DELETE FROM catalog_artwork_checked WHERE mbid = ?", (mbid,))
-                    db.commit()
-                    updates.append((mbid, doc, url))
-                    break
-            else:
+                url, fans = results[source]
+                if url:
+                    if kind == "artist" and len(links) > 1:
+                        artist_hits.append((fans, -int(source.identifier), url))
+                    else:
+                        chosen_url = url
+                        break
+            if chosen_url is None and artist_hits:
+                artist_hits.sort(reverse=True)
+                chosen_url = artist_hits[0][2]
+            if chosen_url:
+                saved_images.append({"CoverType": kind_label, "Url": chosen_url})
+                db.execute("""
+                    INSERT INTO enrichment (mbid, overview, images) VALUES (?, NULL, ?)
+                    ON CONFLICT (mbid) DO UPDATE SET images = excluded.images
+                """, (mbid, json.dumps(saved_images)))
+                db.execute("DELETE FROM catalog_artwork_checked WHERE mbid = ?", (mbid,))
+                db.commit()
+                updates.append((mbid, doc, chosen_url))
+            elif retry > 0:
                 db.execute("INSERT OR REPLACE INTO catalog_artwork_checked VALUES (?, ?)", (mbid, now + retry))
                 db.commit()
             if unavailable >= ({"deezer"} if kind == "artist" else {"deezer", "apple"}):
