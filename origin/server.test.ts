@@ -426,6 +426,12 @@ describe("aurral-data origin server", () => {
       assert.equal(search.labels[0]?.country, "GB");
       assert.equal(search.labels[0]?.releaseCount, 3);
 
+      const unified = (await (await fetch(`${baseUrl}/v1/search?q=warp`)).json()) as {
+        labels: { id: string; name: string }[];
+      };
+      assert.equal(unified.labels.length, 1);
+      assert.equal(unified.labels[0]?.id, "l-warp");
+
       const page1 = (await (await fetch(`${baseUrl}/v1/label/l-warp?limit=2&offset=0`)).json()) as {
         id: string;
         name: string;

@@ -1133,7 +1133,7 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
       const limit = parseLimit(url.searchParams.get("limit"));
 
       if (!rawQuery) {
-        if (path === "/v1/search") sendJson(req, res, 200, { artists: [], albums: [], tracks: [] }, "no-store");
+        if (path === "/v1/search") sendJson(req, res, 200, { artists: [], albums: [], tracks: [], labels: [] }, "no-store");
         else if (path === "/v1/search/artist") sendJson(req, res, 200, { artists: [] }, "no-store");
         else if (path === "/v1/search/album") sendJson(req, res, 200, { albums: [] }, "no-store");
         else if (path === "/v1/search/track") sendJson(req, res, 200, { tracks: [] }, "no-store");
@@ -1156,6 +1156,7 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
             artists: searchArtists(stores.artists, rawQuery, limit),
             albums: searchAlbums(stores.albums, rawQuery, limit),
             tracks: searchTracks(stores.tracks, rawQuery, limit),
+            labels: searchLabels(stores.labels, rawQuery, limit),
           },
           SEARCH_CACHE_CONTROL,
         );
