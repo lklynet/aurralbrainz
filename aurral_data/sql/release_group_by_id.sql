@@ -14,9 +14,22 @@ SELECT
         SELECT rga.name
           FROM release_group_alias rga
          WHERE rga.release_group = release_group.id
-           AND rga.locale LIKE 'en%'
-           AND rga.primary_for_locale
-         ORDER BY (rga.locale = 'en') DESC, rga.type NULLS LAST
+           AND (
+             (rga.locale LIKE 'en%' AND rga.primary_for_locale)
+             OR (
+               (rga.type IS NULL OR rga.type = 1)
+               AND (rga.locale IS NULL OR rga.locale LIKE 'en%')
+               AND rga.name ~ '[A-Za-z]'
+               AND rga.name !~ '[^\x00-\x7F\u00C0-\u024F\u1E00-\u1EFF]'
+             )
+           )
+         ORDER BY
+           (rga.locale LIKE 'en%' AND rga.primary_for_locale) DESC,
+           (rga.locale = 'en') DESC,
+           (rga.locale LIKE 'en%') DESC,
+           (rga.type = 1) DESC,
+           rga.type NULLS LAST,
+           rga.id ASC
          LIMIT 1
       ) AS EnglishTitle,
       array(
@@ -210,9 +223,22 @@ SELECT
                         SELECT ra.name
                           FROM recording_alias ra
                          WHERE ra.recording = recording.id
-                           AND ra.locale LIKE 'en%'
-                           AND ra.primary_for_locale
-                         ORDER BY (ra.locale = 'en') DESC, ra.type NULLS LAST
+                           AND (
+                             (ra.locale LIKE 'en%' AND ra.primary_for_locale)
+                             OR (
+                               (ra.type IS NULL OR ra.type = 1)
+                               AND (ra.locale IS NULL OR ra.locale LIKE 'en%')
+                               AND ra.name ~ '[A-Za-z]'
+                               AND ra.name !~ '[^\x00-\x7F\u00C0-\u024F\u1E00-\u1EFF]'
+                             )
+                           )
+                         ORDER BY
+                           (ra.locale LIKE 'en%' AND ra.primary_for_locale) DESC,
+                           (ra.locale = 'en') DESC,
+                           (ra.locale LIKE 'en%') DESC,
+                           (ra.type = 1) DESC,
+                           ra.type NULLS LAST,
+                           ra.id ASC
                          LIMIT 1
                       ) AS EnglishName,
                       array(

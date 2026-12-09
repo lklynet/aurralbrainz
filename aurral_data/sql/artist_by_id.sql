@@ -13,9 +13,22 @@ SELECT
         SELECT aa.name
           FROM artist_alias aa
          WHERE aa.artist = artist.id
-           AND aa.locale LIKE 'en%'
-           AND aa.primary_for_locale
-         ORDER BY (aa.locale = 'en') DESC, aa.type NULLS LAST
+           AND (
+             (aa.locale LIKE 'en%' AND aa.primary_for_locale)
+             OR (
+               (aa.type IS NULL OR aa.type = 1)
+               AND (aa.locale IS NULL OR aa.locale LIKE 'en%')
+               AND aa.name ~ '[A-Za-z]'
+               AND aa.name !~ '[^\x00-\x7F\u00C0-\u024F\u1E00-\u1EFF]'
+             )
+           )
+         ORDER BY
+           (aa.locale LIKE 'en%' AND aa.primary_for_locale) DESC,
+           (aa.locale = 'en') DESC,
+           (aa.locale LIKE 'en%') DESC,
+           (aa.type = 1) DESC,
+           aa.type NULLS LAST,
+           aa.id ASC
          LIMIT 1
       ) as EnglishName,
       artist.sort_name as SortName,

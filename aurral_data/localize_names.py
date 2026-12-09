@@ -23,24 +23,52 @@ async def fetch_pg_localization(non_latin_recordings: list[str]) -> tuple[
 ]:
     db = await asyncpg.connect(DSN)
     try:
-        log("localize: fetching primary en artist aliases from Postgres")
+        log("localize: fetching English/Latin artist aliases from Postgres")
         artist_rows = await db.fetch("""
             SELECT DISTINCT ON (a.gid) a.gid::text AS gid, aa.name
             FROM artist_alias aa
             JOIN artist a ON a.id = aa.artist
-            WHERE aa.locale LIKE 'en%' AND aa.primary_for_locale
-            ORDER BY a.gid, (aa.locale = 'en') DESC, aa.type NULLS LAST
+            WHERE (aa.locale LIKE 'en%' AND aa.primary_for_locale)
+               OR (
+                 a.name !~ '[A-Za-z]'
+                 AND (aa.type IS NULL OR aa.type = 1)
+                 AND (aa.locale IS NULL OR aa.locale LIKE 'en%')
+                 AND aa.name ~ '[A-Za-z]'
+                 AND aa.name !~ '[^\\x00-\\x7F\\u00C0-\\u024F\\u1E00-\\u1EFF]'
+               )
+            ORDER BY
+              a.gid,
+              (aa.locale LIKE 'en%' AND aa.primary_for_locale) DESC,
+              (aa.locale = 'en') DESC,
+              (aa.locale LIKE 'en%') DESC,
+              (aa.type = 1) DESC,
+              aa.type NULLS LAST,
+              aa.id ASC
         """)
         artist_en = {row["gid"]: row["name"] for row in artist_rows if clean(row["name"])}
-        log(f"localize: {len(artist_en)} primary en artist aliases")
+        log(f"localize: {len(artist_en)} English/Latin artist aliases")
 
         log("localize: fetching release_group aliases from Postgres")
         rg_en_rows = await db.fetch("""
             SELECT DISTINCT ON (rg.gid) rg.gid::text AS gid, rga.name
             FROM release_group_alias rga
             JOIN release_group rg ON rg.id = rga.release_group
-            WHERE rga.locale LIKE 'en%' AND rga.primary_for_locale
-            ORDER BY rg.gid, (rga.locale = 'en') DESC, rga.type NULLS LAST
+            WHERE (rga.locale LIKE 'en%' AND rga.primary_for_locale)
+               OR (
+                 rg.name !~ '[A-Za-z]'
+                 AND (rga.type IS NULL OR rga.type = 1)
+                 AND (rga.locale IS NULL OR rga.locale LIKE 'en%')
+                 AND rga.name ~ '[A-Za-z]'
+                 AND rga.name !~ '[^\\x00-\\x7F\\u00C0-\\u024F\\u1E00-\\u1EFF]'
+               )
+            ORDER BY
+              rg.gid,
+              (rga.locale LIKE 'en%' AND rga.primary_for_locale) DESC,
+              (rga.locale = 'en') DESC,
+              (rga.locale LIKE 'en%') DESC,
+              (rga.type = 1) DESC,
+              rga.type NULLS LAST,
+              rga.id ASC
         """)
         rg_en = {row["gid"]: row["name"] for row in rg_en_rows if clean(row["name"])}
 
@@ -52,15 +80,29 @@ async def fetch_pg_localization(non_latin_recordings: list[str]) -> tuple[
             GROUP BY rg.gid
         """)
         rg_aliases = {row["gid"]: clean_list(row["aliases"]) for row in rg_alias_rows}
-        log(f"localize: {len(rg_en)} primary en album aliases, {len(rg_aliases)} albums with aliases")
+        log(f"localize: {len(rg_en)} English/Latin album aliases, {len(rg_aliases)} albums with aliases")
 
         log("localize: fetching recording aliases from Postgres")
         rec_en_rows = await db.fetch("""
             SELECT DISTINCT ON (r.gid) r.gid::text AS gid, ra.name
             FROM recording_alias ra
             JOIN recording r ON r.id = ra.recording
-            WHERE ra.locale LIKE 'en%' AND ra.primary_for_locale
-            ORDER BY r.gid, (ra.locale = 'en') DESC, ra.type NULLS LAST
+            WHERE (ra.locale LIKE 'en%' AND ra.primary_for_locale)
+               OR (
+                 r.name !~ '[A-Za-z]'
+                 AND (ra.type IS NULL OR ra.type = 1)
+                 AND (ra.locale IS NULL OR ra.locale LIKE 'en%')
+                 AND ra.name ~ '[A-Za-z]'
+                 AND ra.name !~ '[^\\x00-\\x7F\\u00C0-\\u024F\\u1E00-\\u1EFF]'
+               )
+            ORDER BY
+              r.gid,
+              (ra.locale LIKE 'en%' AND ra.primary_for_locale) DESC,
+              (ra.locale = 'en') DESC,
+              (ra.locale LIKE 'en%') DESC,
+              (ra.type = 1) DESC,
+              ra.type NULLS LAST,
+              ra.id ASC
         """)
         rec_en = {row["gid"]: row["name"] for row in rec_en_rows if clean(row["name"])}
 
@@ -142,6 +184,7 @@ def apply_localization(
     con.execute("DROP TABLE en_artists")
 
     artist_updates: list[tuple[str, str, str]] = []
+    changed_artists: dict[str, str] = {}
     localized_artists: dict[str, str] = {}
     for mbid, old_name, doc_str, en_name in artist_rows:
         resolved, extra = preferred_name(old_name, en_name)
@@ -152,6 +195,7 @@ def apply_localization(
             if not clean(doc.get("sortName")):
                 doc["sortName"] = resolved
             artist_updates.append((mbid, resolved, json.dumps(doc, ensure_ascii=False)))
+            changed_artists[mbid] = resolved
             localized_artists[mbid] = resolved
         elif clean(old_name) == clean(en_name) and LATIN_RE.search(old_name or ""):
             localized_artists[mbid] = clean(old_name)
@@ -280,10 +324,10 @@ def apply_localization(
             rec_resolved[rec] = title
         con.execute("DROP TABLE nl_recs")
 
-    affected_rgs: set[str] = set(localized_rgs)
-    if localized_artists:
+    affected_rgs: set[str] = set(changed_rgs)
+    if changed_artists:
         con.execute("CREATE OR REPLACE TEMP TABLE loc_artists (artist UUID)")
-        con.executemany("INSERT INTO loc_artists VALUES (?)", [(a,) for a in localized_artists])
+        con.executemany("INSERT INTO loc_artists VALUES (?)", [(a,) for a in changed_artists])
         for (rg,) in con.execute("""
             SELECT DISTINCT rg::VARCHAR FROM summaries s JOIN loc_artists a ON a.artist = s.artistId
             UNION
@@ -294,13 +338,12 @@ def apply_localization(
             affected_rgs.add(rg)
         con.execute("DROP TABLE loc_artists")
 
-    target_recs = changed_recs | set(rec_en) | set(rec_latin) | set(rec_resolved)
-    if target_recs:
+    if changed_recs:
         con.execute("CREATE OR REPLACE TEMP TABLE loc_recs (recording UUID)")
         tmp_recs_path = temp_jsonl()
         try:
             with tmp_recs_path.open("w") as tmp:
-                for rec in target_recs:
+                for rec in changed_recs:
                     tmp.write(f'{{"recording":"{rec}"}}\n')
             con.execute(
                 f"INSERT INTO loc_recs SELECT recording FROM read_json('{tmp_recs_path}', "
