@@ -405,18 +405,25 @@ def apply_localization(
                     log(f"localize: scanned {scanned}/{len(affected_rgs)} album_docs ({docs_updated} changed)")
 
         con.execute("DROP TABLE target_rgs")
-        log(f"localize: applying {docs_updated} updated album_docs in one pass")
+        log(f"localize: applying {docs_updated} updated album_docs")
         try:
             if docs_updated:
                 con.execute(
-                    f"CREATE OR REPLACE TEMP TABLE upd_docs AS "
+                    f"CREATE OR REPLACE TABLE _localize_upd_docs AS "
                     f"SELECT * FROM read_json('{upd_path}', format='newline_delimited', "
                     f"columns={{'rg': 'UUID', 'doc': 'VARCHAR'}}, maximum_object_size=268435456)"
                 )
-                con.execute(
-                    "UPDATE album_docs SET doc = u.doc, dirty = true FROM upd_docs u WHERE album_docs.rg = u.rg"
-                )
-                con.execute("DROP TABLE upd_docs")
+                try:
+                    chunk_size = 50_000
+                    for offset in range(0, docs_updated, chunk_size):
+                        con.execute(
+                            f"UPDATE album_docs SET doc = u.doc, dirty = true "
+                            f"FROM (SELECT rg, doc FROM _localize_upd_docs LIMIT {chunk_size} OFFSET {offset}) u "
+                            f"WHERE album_docs.rg = u.rg"
+                        )
+                        log(f"localize: applied {min(offset + chunk_size, docs_updated)}/{docs_updated} album_docs")
+                finally:
+                    con.execute("DROP TABLE IF EXISTS _localize_upd_docs")
         finally:
             if upd_path.exists():
                 upd_path.unlink()
