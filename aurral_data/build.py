@@ -264,10 +264,29 @@ def single_artist_images(url: str | None) -> list[dict]:
     return [{"kind": "Poster", "url": url}] if url else []
 
 
+def album_cover_source_rank(url: str) -> int:
+    if "dzcdn.net/" in url:
+        return 0
+    if "mzstatic.com/" in url:
+        return 1
+    if is_caa(url):
+        return 3
+    return 2
+
+
 def album_cover(items: list[dict]) -> str | None:
     covers = [i for i in items if i["kind"].lower() not in PART_KINDS]
-    chosen = next((i for i in covers if i["kind"].lower() in COVER_KINDS), covers[0] if covers else None)
-    return chosen["url"] if chosen else None
+    if not covers:
+        return None
+    ranked = sorted(
+        enumerate(covers),
+        key=lambda p: (
+            0 if p[1]["kind"].lower() in COVER_KINDS else 1,
+            album_cover_source_rank(p[1]["url"]),
+            p[0],
+        ),
+    )
+    return ranked[0][1]["url"]
 
 
 def bootleg_only(statuses: list[str]) -> bool:
