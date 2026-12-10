@@ -249,6 +249,36 @@ class CatalogArtworkResolverTest(unittest.TestCase):
             )
         self.assertEqual(self.build.album_cover(self.build.images(reingested["images"])), dz_caa)
 
+    def test_collect_iterates_past_first_batch_with_subqueries(self):
+        photo = "https://cdn-images.dzcdn.net/images/artist/ffff9999/1000x1000-000000-80-0-0.jpg"
+        for i in range(1, 106):
+            aid = mbid(1000 + i)
+            self.con.execute("INSERT INTO core VALUES (?, NULL, ?)", (aid, json.dumps({"name": f"Band {i}", "links": []})))
+            self.con.execute("INSERT INTO artist_stats VALUES (?, ?)", (aid, 1000 - i))
+            if i == 105:
+                self.con.execute("INSERT INTO summaries VALUES (?, 'Unique Album', ?, NULL, false)", (mbid(2000 + i), aid))
+            else:
+                self.db.execute("INSERT INTO catalog_artwork_checked VALUES (?, ?)", (aid, 4_000_000_000))
+
+        ids = FakeIdentifiers(barcodes={mbid(2105): ["012345678901"]})
+        responses = {
+            "https://api.deezer.com/album/upc:012345678901": {
+                "title": "Unique Album",
+                "artist": {"name": "Band 105", "picture_xl": photo},
+            }
+        }
+        updates, requested = self.artwork.collect(
+            self.con,
+            self.db,
+            "artist",
+            10,
+            pause=lambda _: None,
+            json_lookup=lambda url, _p: responses.get(url),
+            identifiers=ids,
+        )
+        self.assertEqual(requested, 1)
+        self.assertEqual([(u[0], u[2]) for u in updates], [(mbid(1105), photo)])
+
 
 if __name__ == "__main__":
     unittest.main()

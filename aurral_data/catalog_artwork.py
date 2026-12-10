@@ -356,10 +356,26 @@ def _album_batch_recordings(con, rgs: list[str]) -> dict[str, list[str]]:
     return recordings
 
 
+def _fetch_docs(con, kind: str, mbids: list[str]) -> dict[str, dict]:
+    if not mbids:
+        return {}
+    if kind == "artist":
+        rows = con.execute(
+            "SELECT id::VARCHAR, doc FROM core WHERE id IN (SELECT unnest(?::UUID[]))",
+            [mbids],
+        ).fetchall()
+    else:
+        rows = con.execute(
+            "SELECT rg::VARCHAR, doc FROM album_docs WHERE rg IN (SELECT unnest(?::UUID[]))",
+            [mbids],
+        ).fetchall()
+    return {mbid: json.loads(doc_text) for mbid, doc_text in rows}
+
+
 def candidates(con, kind: str):
     if kind == "artist":
         return con.execute("""
-            SELECT c.id::VARCHAR, c.doc, c.image FROM core c
+            SELECT c.id::VARCHAR, c.image FROM core c
             LEFT JOIN artist_stats s ON s.artist = c.id
             WHERE (
               c.image IS NULL
@@ -371,7 +387,7 @@ def candidates(con, kind: str):
             ORDER BY s.listeners DESC NULLS LAST, c.id
         """)
     return con.execute("""
-        SELECT d.rg::VARCHAR, d.doc, summaries.cover FROM album_docs d JOIN summaries USING (rg)
+        SELECT d.rg::VARCHAR, summaries.cover FROM album_docs d JOIN summaries USING (rg)
         LEFT JOIN album_stats s USING (rg)
         WHERE NOT summaries.bootlegOnly
           AND (
@@ -589,11 +605,12 @@ def collect(
     state = _Budget(budget, max_seconds, pause)
     now = int(time.time())
     kind_label = "Artist" if kind == "artist" else "Front"
-    cursor = candidates(con, kind)
+    cursor = candidates(con.cursor(), kind)
     while batch := cursor.fetchmany(100):
-        unchecked: list[tuple[str, dict, str | None, list[dict]]] = []
-        for mbid, doc_text, current_url in batch:
-            doc = json.loads(doc_text)
+        reuse: list[tuple[str, str]] = []
+        unchecked_meta: list[tuple[str, str | None, list[dict]]] = []
+        exhausted_mid_batch = False
+        for mbid, current_url in batch:
             saved = db.execute("SELECT images FROM enrichment WHERE mbid = ?", (mbid,)).fetchone()
             saved_images = json.loads(saved[0]) if saved else []
             if kind == "artist":
@@ -608,14 +625,28 @@ def collect(
                 if existing and current_url and is_caa(current_url) and not valid_deezer_image(existing):
                     existing = None
             if existing:
-                updates.append((mbid, doc, existing))
+                reuse.append((mbid, existing))
                 continue
             if state.exhausted:
-                return updates, state.used
+                exhausted_mid_batch = True
+                break
             if db.execute("SELECT 1 FROM catalog_artwork_checked WHERE mbid = ? AND retry_at > ?", (mbid, now)).fetchone():
                 continue
-            unchecked.append((mbid, doc, current_url, saved_images))
+            unchecked_meta.append((mbid, current_url, saved_images))
 
+        need_docs = [mbid for mbid, _ in reuse] + [mbid for mbid, _, _ in unchecked_meta]
+        docs_by_id = _fetch_docs(con, kind, need_docs)
+        for mbid, existing in reuse:
+            if mbid in docs_by_id:
+                updates.append((mbid, docs_by_id[mbid], existing))
+        if exhausted_mid_batch:
+            return updates, state.used
+
+        unchecked = [
+            (mbid, docs_by_id[mbid], current_url, saved_images)
+            for mbid, current_url, saved_images in unchecked_meta
+            if mbid in docs_by_id
+        ]
         if not unchecked:
             continue
 
