@@ -472,6 +472,42 @@ describe("aurral-data origin server", () => {
       assert.deepEqual(albumWithLabels.labels, [
         { id: "l-warp", name: "Warp Records", catalogNumber: "WARP300" },
       ]);
+
+      const delta2 = join(dir, "labels-delta-2.sqlite");
+      const db2 = new DatabaseSync(delta2);
+      db2.exec(`
+        CREATE TABLE upserts (id, name, name_key, type, country, disambiguation, aliases, links, folded, release_count, listeners);
+        CREATE TABLE deletes (id TEXT);
+        CREATE TABLE label_releases (label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners);
+        CREATE TABLE label_redirects (old_id TEXT, label_id TEXT);
+      `);
+      db2.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "l-warp", "Warp Records", "warprecords", "Original Production", "GB", "UK electronic label", '["Warp"]', "[]", "", 3, 950000,
+      );
+      db2.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "l-warp", "rg-4", "WARP400", "Brand New", "a-1", "Boards of Canada", "Album", "[]", "2026-01-01", null, 10000,
+      );
+      db2.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "l-warp", "rg-3", "WARP301", "Newest Album", "a-1", "Boards of Canada", "Album", "[]", "2024-05-01", "https://coverartarchive.org/release/3/1.jpg", 50000,
+      );
+      db2.prepare("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "l-warp", "rg-1", "WARP100", "Older Album", "a-1", "Boards of Canada", "Album", "[]", "1998-04-20", null, 300000,
+      );
+      db2.exec("CREATE INDEX idx_delta_lr_pair ON label_releases(label_id, album_id)");
+      db2.close();
+      applyDeltaFile(dir, "labels", delta2, 0);
+
+      const updated = (await (await fetch(`${baseUrl}/v1/label/l-warp?limit=10`)).json()) as {
+        releases: { id: string; catalogNumber: string | null }[];
+      };
+      assert.deepEqual(
+        updated.releases.map((r) => [r.id, r.catalogNumber]),
+        [
+          ["rg-4", "WARP400"],
+          ["rg-3", "WARP301"],
+          ["rg-1", "WARP100"],
+        ],
+      );
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       stores.close();

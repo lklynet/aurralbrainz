@@ -116,6 +116,7 @@ const SEARCH_TABLES = {
         old_id TEXT PRIMARY KEY,
         label_id TEXT NOT NULL
       ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_label_redirects_label ON label_redirects(label_id);
       CREATE TABLE IF NOT EXISTS label_releases (
         label_id TEXT NOT NULL,
         album_id TEXT NOT NULL,
@@ -206,7 +207,7 @@ function checkFreeSpace(dir: string, minFreeBytes: number) {
 
 function openWritable(filePath: string): DatabaseSync {
   const db = new DatabaseSync(filePath);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 30000;");
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 30000; PRAGMA cache_size = -65536;");
   return db;
 }
 
@@ -366,10 +367,34 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
     }
 
     if (mode === "labels") {
+      const hasDeltaReleases = deltaTableExists(db, "label_releases");
       if (deltaTableExists(db, "upserts")) {
-        const delRel = db.prepare(
-          "DELETE FROM main.label_releases WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)",
-        );
+        let lookupTable = "delta.label_releases";
+        if (hasDeltaReleases) {
+          const hasIdx = db
+            .prepare("SELECT 1 AS ok FROM delta.sqlite_master WHERE type = 'index' AND tbl_name = 'label_releases' LIMIT 1")
+            .get() as Record<string, SQLOutputValue> | undefined;
+          if (!hasIdx?.ok) {
+            db.exec(
+              `CREATE TEMP TABLE _delta_lr (label_id TEXT NOT NULL, album_id TEXT NOT NULL, PRIMARY KEY (label_id, album_id)) WITHOUT ROWID;
+               INSERT OR IGNORE INTO _delta_lr SELECT label_id, album_id FROM delta.label_releases;`,
+            );
+            lookupTable = "_delta_lr";
+          }
+        }
+        const delRel = hasDeltaReleases
+          ? db.prepare(
+              `DELETE FROM main.label_releases
+               WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM ${lookupTable} d
+                   WHERE d.label_id = main.label_releases.label_id
+                     AND d.album_id = main.label_releases.album_id
+                 )`,
+            )
+          : db.prepare(
+              "DELETE FROM main.label_releases WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)",
+            );
         const delRed = db.prepare(
           "DELETE FROM main.label_redirects WHERE label_id IN (SELECT id FROM delta.upserts WHERE rowid > ? AND rowid <= ?)",
         );
@@ -377,6 +402,9 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
           delRel.run(lo, hi);
           delRed.run(lo, hi);
         });
+        if (lookupTable === "_delta_lr") {
+          db.exec("DROP TABLE _delta_lr");
+        }
       }
       if (deltaTableExists(db, "deletes")) {
         const delRel = db.prepare(
@@ -390,12 +418,31 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
           delRed.run(lo, hi);
         });
       }
-      if (deltaTableExists(db, "label_releases")) {
+      if (hasDeltaReleases) {
         const insRel = db.prepare(
-          `INSERT OR REPLACE INTO main.label_releases
+          `INSERT INTO main.label_releases
            (label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners)
            SELECT label_id, album_id, catalog_number, title, artist_id, artist_name, type, secondary_types, release_date, cover, listeners
-           FROM delta.label_releases WHERE rowid > ? AND rowid <= ?`,
+           FROM delta.label_releases WHERE rowid > ? AND rowid <= ?
+           ON CONFLICT(label_id, album_id) DO UPDATE SET
+             catalog_number = excluded.catalog_number,
+             title = excluded.title,
+             artist_id = excluded.artist_id,
+             artist_name = excluded.artist_name,
+             type = excluded.type,
+             secondary_types = excluded.secondary_types,
+             release_date = excluded.release_date,
+             cover = excluded.cover,
+             listeners = excluded.listeners
+           WHERE main.label_releases.catalog_number IS NOT excluded.catalog_number
+              OR main.label_releases.title IS NOT excluded.title
+              OR main.label_releases.artist_id IS NOT excluded.artist_id
+              OR main.label_releases.artist_name IS NOT excluded.artist_name
+              OR main.label_releases.type IS NOT excluded.type
+              OR main.label_releases.secondary_types IS NOT excluded.secondary_types
+              OR main.label_releases.release_date IS NOT excluded.release_date
+              OR main.label_releases.cover IS NOT excluded.cover
+              OR main.label_releases.listeners IS NOT excluded.listeners`,
         );
         runByRowid(db, "label_releases", (lo, hi) => {
           insRel.run(lo, hi);

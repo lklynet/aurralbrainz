@@ -207,6 +207,7 @@ def write_labels_delta(
         db.executemany("INSERT INTO deletes VALUES (?)", [(eid,) for eid in deletes])
     if releases:
         db.executemany("INSERT INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", releases)
+        db.execute("CREATE INDEX idx_delta_lr_pair ON label_releases(label_id, album_id)")
     if redirects:
         db.executemany("INSERT INTO label_redirects VALUES (?, ?)", redirects)
     db.commit()
@@ -266,7 +267,14 @@ def push_delta(mode: str, delta_path: Path) -> dict:
 
     gz_path = delta_path.with_suffix(delta_path.suffix + ".gz")
     _gzip_file(delta_path, gz_path)
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15"]
+    cmd = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=15",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=6",
+    ]
     if ssh_key:
         cmd.extend(["-i", ssh_key])
     cmd.extend([target, f"docker exec -i {container} node /app/apply.ts {mode} --gzip"])
