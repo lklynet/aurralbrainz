@@ -7,7 +7,6 @@ PY=${PY:-/opt/aurral-data-venv/bin/python}
 LB=https://data.metabrainz.org/pub/musicbrainz/listenbrainz/incremental
 export PYTHONFAULTHANDLER=1 DATA_DIR WORK=${WORK:-/var/lib/aurral-data}
 set -a
-[ -f "$DATA_DIR/.r2" ] && . "$DATA_DIR/.r2"
 [ -f "$DATA_DIR/.origin" ] && . "$DATA_DIR/.origin"
 [ -f "$DATA_DIR/.gotify" ] && . "$DATA_DIR/.gotify"
 set +a
@@ -86,11 +85,8 @@ STEP="pool_stats"
 "$PY" "$REPO/aurral_data/build.py" pool-stats
 STEP="albums"
 "$PY" "$REPO/aurral_data/build.py" albums
-if [ -f "$DATA_DIR/.origin" ] || [ -f "$DATA_DIR/.cf" ]; then
+if [ -f "$DATA_DIR/.origin" ]; then
   STEP="search_sync"
-  if [ ! -f "$DATA_DIR/.origin" ] && [ -f "$DATA_DIR/.cf" ]; then
-    set -a; . "$DATA_DIR/.cf"; set +a
-  fi
   "$PY" "$REPO/aurral_data/search_sync.py" sync all
 fi
 if [ "${DRY_RUN:-0}" != "1" ]; then
@@ -99,7 +95,7 @@ fi
 echo "$watermark" > state/watermark
 STEP="backup"
 "$PY" "$REPO/aurral_data/build.py" backup
-if [ -f "$DATA_DIR/.origin" ] || [ -f "$DATA_DIR/.cf" ]; then
+if [ -f "$DATA_DIR/.origin" ]; then
   STEP="ids"
   "$PY" "$REPO/aurral_data/ids.py" sync
 fi
