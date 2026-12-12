@@ -27,6 +27,19 @@ class BuildChurnTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_listener_counts_merge_id_variants_before_counting_distinct_users(self):
+        artist = "abcdef12-1234-1234-1234-123456789abc"
+        with self.build.connect() as con:
+            self.build.counted(con, "artist_stats", "artist", f"""
+                SELECT * FROM (VALUES
+                    ('{artist}', 1), ('{artist.upper()}', 1),
+                    ('{artist.upper()}', 2), ('{artist.replace("-", "")}', 3),
+                    ('{mbid(2)}', 1), ('invalid', 4), (NULL, 5)
+                ) AS listens(key, user_id)
+            """)
+            rows = con.execute("SELECT artist::VARCHAR, listeners FROM artist_stats").fetchall()
+            self.assertCountEqual(rows, [(artist, 3), (mbid(2), 1)])
+
     def test_artwork_sources_prefer_canonical_release_and_skip_conflicting_ids(self):
         import catalog_artwork as artwork
 

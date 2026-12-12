@@ -546,14 +546,20 @@ def labels_missing_releases(con: duckdb.DuckDBPyConnection, snapshot: Path) -> s
 def counted(con: duckdb.DuckDBPyConnection, table: str, key: str, source: str) -> None:
     parts = work / f"parts-{table}"
     shutil.rmtree(parts, ignore_errors=True)
-    con.execute(f"COPY (SELECT *, hash(key) % {PARTITIONS} AS part FROM ({source})) TO '{parts}' (FORMAT parquet, PARTITION_BY (part))")
+    con.execute(f"""
+        COPY (
+            SELECT id, user_id, hash(id) % {PARTITIONS} AS part
+            FROM (SELECT TRY_CAST(key AS UUID) AS id, user_id FROM ({source}))
+            WHERE id IS NOT NULL
+        ) TO '{parts}' (FORMAT parquet, PARTITION_BY (part))
+    """)
     con.execute(f"CREATE OR REPLACE TABLE {table} ({key} UUID, listeners BIGINT)")
     for part in range(PARTITIONS):
         if (parts / f"part={part}").exists():
             con.execute(f"""
                 INSERT INTO {table}
-                SELECT TRY_CAST(key AS UUID) AS id, ranked(count(DISTINCT user_id)::BIGINT)
-                FROM read_parquet('{parts}/part={part}/*.parquet') GROUP BY id HAVING id IS NOT NULL
+                SELECT id, ranked(count(DISTINCT user_id)::BIGINT)
+                FROM read_parquet('{parts}/part={part}/*.parquet') GROUP BY id
             """)
     shutil.rmtree(parts)
     log(f"stats: {table} has {con.execute(f'SELECT count(*) FROM {table}').fetchone()[0]} rows")
@@ -565,8 +571,8 @@ def stats(lab: Path) -> None:
             f"SELECT mbid AS key, user_id FROM read_parquet('{root / 'lb' / 'recording'}/*.parquet')")
     con.execute("SET disabled_optimizers='build_side_probe_side'")
     counted(con, "album_stats", "rg",
-            f"SELECT r.rg::VARCHAR AS key, l.user_id FROM read_parquet('{root / 'lb' / 'release'}/*.parquet') l "
-            "JOIN releases r ON r.release::VARCHAR = l.mbid")
+            f"SELECT r.rg AS key, l.user_id FROM read_parquet('{root / 'lb' / 'release'}/*.parquet') l "
+            "JOIN releases r ON r.release = TRY_CAST(l.mbid AS UUID)")
     con.execute("RESET disabled_optimizers")
     counted(con, "artist_stats", "artist",
             f"SELECT mbid AS key, user_id FROM read_parquet('{lab / 'reduced' / 'user_artist'}/*.parquet')")
