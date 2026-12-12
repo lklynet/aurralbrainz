@@ -514,7 +514,9 @@ def tracks_query(min_listeners: int, con: duckdb.DuckDBPyConnection | None = Non
         LEFT JOIN dedup_core c ON c.id = t.artist
         {ra_join}
         WHERE t.listeners >= {min_listeners}
-        QUALIFY row_number() OVER (PARTITION BY t.recording ORDER BY t.listeners DESC) = 1
+        QUALIFY row_number() OVER (
+            PARTITION BY t.recording ORDER BY t.listeners DESC, t.release_rank DESC, t.artist
+        ) = 1
     """
 
 

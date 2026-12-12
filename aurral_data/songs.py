@@ -22,14 +22,14 @@ def song_key(title: str) -> str:
 
 def songs() -> str:
     return f"""
-        SELECT artist, recording, song_listeners AS listeners, title, durationMs, rg FROM (
+        SELECT artist, recording, song_listeners AS listeners, title, durationMs, rg, release_rank FROM (
             SELECT *, row_number() OVER (
                 PARTITION BY artist, song ORDER BY (mix_leads AND plain) DESC, listeners DESC, recording) AS variant
             FROM (
                 SELECT *, first_value(listeners) OVER leaders AS song_listeners, first_value(mix) OVER leaders AS mix_leads
                 FROM (
                     SELECT *, {song_key("title")} AS song FROM (
-                        SELECT r.artist, r.recording, st.listeners,
+                        SELECT r.artist, r.recording, st.listeners, max({PICK}) AS release_rank,
                                arg_max(r.title, {PICK}) AS title, arg_max(r.durationMs, {PICK}) AS durationMs,
                                arg_max(r.rg, {PICK}) AS rg, arg_max({PLAIN}, {PICK}) AS plain, arg_max({MIX}, {PICK}) AS mix
                         FROM recordings r

@@ -146,22 +146,40 @@ class SongsTest(unittest.TestCase):
 
 
 class IdsTest(unittest.TestCase):
-    def test_an_isrc_names_the_ep_over_a_compilation(self):
-        rows = [("one", "Song", 900, "compilation ep"), ("two", "Other", 900, "compilation")]
+    def test_search_and_isrc_agree_when_releases_credit_different_artists(self):
+        rows = [
+            ("one", "Song", 900, "compilation ep"),
+            ("two", "Other", 900, "compilation"),
+            ("three", "Third", 900, "ep single"),
+        ]
+        other = str(UUID(int=2))
         known = recording_ids(rows)
+        expected = {
+            known["one"]: (other, ALBUM_IDS["ep"]),
+            known["two"]: (ARTIST, ALBUM_IDS["compilation"]),
+            known["three"]: (ARTIST, ALBUM_IDS["single"]),
+        }
         folder = Path(SCRATCH.name)
-        (folder / "isrcs.csv").write_text(f"isrc:ONE,{known['one']}\nisrc:TWO,{known['two']}\n")
+        (folder / "isrcs.csv").write_text("".join(f"isrc:{name},{recording}\n" for name, recording in known.items()))
         for source in ("deezer_albums", "deezer_artists"):
             (folder / f"{source}.csv").write_text(f"none,{UUID(int=0)}\n")
         with mock.patch.object(build, "work", folder), mock.patch.object(ids, "work", folder):
             con = build.connect()
             fill(con, rows)
+            con.execute("INSERT INTO core (id, name) VALUES (?, 'Other artist')", [other])
+            con.execute("UPDATE recordings SET artist = ? WHERE rg = ?", [other, ALBUM_IDS["ep"]])
+            for order in ("ASC", "DESC"):
+                con.execute(f"CREATE OR REPLACE TABLE recordings AS SELECT * FROM recordings ORDER BY rg {order}")
+                found = {row[0]: (row[3], row[5]) for row in search_sync.iter_duckdb_rows(con, "tracks")}
+                with self.subTest(order=order):
+                    self.assertEqual(found, expected)
             con.close()
             con = ids.connect()
             self.addCleanup(con.close)
             ids.collect(con, folder)
-        found = con.execute("SELECT key, album::VARCHAR FROM fresh ORDER BY key").fetchall()
-        self.assertEqual([(key, ALBUM_NAMES[album]) for key, album in found], [("isrc:ONE", "ep"), ("isrc:TWO", "compilation")])
+        found = con.execute("SELECT key, artist::VARCHAR, album::VARCHAR FROM fresh WHERE recording IS NOT NULL").fetchall()
+        self.assertEqual({key: (artist, album) for key, artist, album in found},
+                         {f"isrc:{name}": expected[recording] for name, recording in known.items()})
 
 
 if __name__ == "__main__":
