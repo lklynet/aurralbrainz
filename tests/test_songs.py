@@ -145,6 +145,33 @@ class SongsTest(unittest.TestCase):
                     self.assertEqual(found, [("first", "mix", 900), ("second", "ep", 800)])
 
 
+class CreditsTest(unittest.TestCase):
+    def test_a_compilation_credit_does_not_take_the_album_track(self):
+        low, high = str(UUID(int=2)), str(UUID(int=2**127))
+        recording = str(UUID(int=1000))
+        for own, other in ((low, high), (high, low)):
+            for compilation_first in (True, False):
+                con = build.connect()
+                self.addCleanup(con.close)
+                fill(con, [])
+                con.execute("INSERT INTO core (id, name) VALUES (?, 'Sigur Rós'), (?, 'Sacre')", [own, other])
+                rows = [(recording, "Hoppipolla Theme", ALBUM_IDS["compilation"], 200000, other, True),
+                        (recording, "Hoppípolla", ALBUM_IDS["album"], 200000, own, True)]
+                for row in rows if compilation_first else reversed(rows):
+                    con.execute("INSERT INTO recordings VALUES (?, ?, ?, ?, ?, ?)", list(row))
+                con.execute("INSERT INTO recording_stats VALUES (?, 6000)", [recording])
+                path = Path(SCRATCH.name) / "credits.sqlite"
+                search_index.build_tracks_db(con, path, search_index.TRACK_MIN_LISTENERS)
+                index = sqlite3.connect(path)
+                indexed = index.execute("SELECT id, title, artist_id, album_id FROM tracks").fetchall()
+                index.close()
+                synced = [(row[0], row[1], row[3], row[5]) for row in search_sync.iter_duckdb_rows(con, "tracks")]
+                for source, found in (("search index", indexed), ("search sync", synced)):
+                    with self.subTest(own=own, compilation_first=compilation_first, source=source):
+                        self.assertEqual([tuple(map(str, row)) for row in found],
+                                         [(recording, "Hoppípolla", own, ALBUM_IDS["album"])])
+
+
 class IdsTest(unittest.TestCase):
     def test_an_isrc_names_the_ep_over_a_compilation(self):
         rows = [("one", "Song", 900, "compilation ep"), ("two", "Other", 900, "compilation")]
