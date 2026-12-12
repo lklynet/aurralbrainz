@@ -21,6 +21,7 @@ class DailyTest(unittest.TestCase):
             "python": """
 case "${2:-}" in
     watermark) echo next ;;
+    artists|genres|fresh|pool-stats|albums) echo "$2 ${UPLOAD_LIMIT:-100000}" >> limits ;;
     sync) if [ "$(basename "$1")" = ids.py ] && [ "${DRY_RUN:-0}" != 1 ]; then
         [ "${HOLD_IDS:-0}" = 0 ] || exit 3
         echo changed > ids
@@ -41,9 +42,10 @@ echo "${2:-}" >> steps
             (self.state / name).write_bytes(subprocess.check_output(["date", "-u", "+" + fmt]))
 
     def daily(self, **env):
+        inherited = {k: v for k, v in os.environ.items() if k not in ("UPLOAD_LIMIT", "ARTIST_UPLOAD_LIMIT")}
         return subprocess.run(
             ["sh", str(self.repo / "deploy/daily.sh")], cwd=self.root, capture_output=True, text=True,
-            env={**os.environ, "DATA_DIR": str(self.root), "REPO": str(self.repo), "WORK": str(self.root), "LAB": str(self.root), "DRY_RUN": "0",
+            env={**inherited, "DATA_DIR": str(self.root), "REPO": str(self.repo), "WORK": str(self.root), "LAB": str(self.root), "DRY_RUN": "0",
                  "PATH": f"{self.root}:{os.environ['PATH']}", "PY": str(self.root / "python"), **env},
         )
 
@@ -59,9 +61,26 @@ echo "${2:-}" >> steps
     def test_backup_includes_this_runs_ids(self):
         result = self.daily()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "limits").read_text().splitlines(),
+                         ["artists 750000", "genres 750000", "fresh 750000", "pool-stats 750000", "albums 750000"])
         self.assertEqual((self.root / "saved").read_text(), "changed\n")
         self.assertEqual((self.state / "watermark").read_text(), "next\n")
         self.assertEqual((self.root / "status").read_text(), "ok\n")
+
+    def test_artist_limit_only_applies_to_artist_documents(self):
+        (self.state / "stats-publish-pending").unlink()
+        for env, expected in [
+            ({}, "250000"),
+            ({"UPLOAD_LIMIT": "80000"}, "80000"),
+            ({"UPLOAD_LIMIT": "80000", "ARTIST_UPLOAD_LIMIT": "160000"}, "160000"),
+        ]:
+            with self.subTest(**env):
+                result = self.daily(**env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                other = env.get("UPLOAD_LIMIT", "100000")
+                self.assertEqual((self.root / "limits").read_text().splitlines()[-5:], [
+                    f"artists {expected}", f"genres {other}", f"fresh {other}", f"pool-stats {other}", f"albums {other}",
+                ])
 
     def test_held_ids_keep_the_previous_checkpoint(self):
         result = self.daily(HOLD_IDS="1")
