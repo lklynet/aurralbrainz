@@ -144,6 +144,14 @@ class SongsTest(unittest.TestCase):
                 with self.subTest(label, source=source):
                     self.assertEqual(found, [("first", "mix", 900), ("second", "ep", 800)])
 
+    def test_search_indexes_songs_with_ten_listeners_or_more(self):
+        rows = [("hit", "Song", 9000, "ep"), ("remix", "Song (Sinden Remix)", 14, "single"),
+                ("ten", "Ten", 10, "ep"), ("nine", "Nine", 9, "ep"), ("unplayed", "Unplayed", None, "ep")]
+        found = self.picks(rows)
+        expected = [("hit", "ep", 9000), ("remix", "single", 14), ("ten", "ep", 10)]
+        self.assertEqual(found["search index"], expected)
+        self.assertEqual(found["search sync"], expected)
+
 
 class IdsTest(unittest.TestCase):
     def test_an_isrc_names_the_ep_over_a_compilation(self):
