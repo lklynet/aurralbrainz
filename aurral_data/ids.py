@@ -7,9 +7,8 @@ from pathlib import Path
 import asyncpg
 import duckdb
 
-from build import HELD_EXIT, log, send_gotify, work
-from origin_sync import origin_enabled, push_delta, write_ids_delta
-from search_sync import D1Client, import_again
+from build import check_limit, log, work
+from origin_sync import push_delta, write_ids_delta
 from songs import PICK
 
 SQL = Path(__file__).resolve().parent / "sql"
@@ -17,8 +16,6 @@ DSN = os.environ.get("MUSICBRAINZ_DSN", "postgresql://musicbrainz:musicbrainz@12
 SOURCES = ("isrcs", "deezer_albums", "deezer_artists")
 SEND_LIMIT = int(os.environ.get("IDS_LIMIT", "200000"))
 CHUNK_ROWS = 100_000
-ROWS_PER_INSERT = 200
-ROW_PRICE_PER_MILLION = 1.00
 SCHEMA = "CREATE TABLE IF NOT EXISTS ids (key TEXT PRIMARY KEY, recording BLOB, album BLOB, artist BLOB NOT NULL) WITHOUT ROWID;"
 COLUMNS = "key VARCHAR, recording UUID, album UUID, artist UUID"
 
@@ -44,7 +41,7 @@ def collect(con: duckdb.DuckDBPyConnection, folder: Path) -> None:
     for source in SOURCES:
         con.execute(f"CREATE OR REPLACE TEMP VIEW {source} AS SELECT * FROM read_csv('{folder / source}.csv', columns={{'key': 'VARCHAR', 'gid': 'UUID'}})")
     con.execute(f"""
-        CREATE OR REPLACE TABLE fresh AS
+        CREATE OR REPLACE TEMP TABLE fresh AS
         WITH albums AS (
             SELECT DISTINCT ON (rg) rg, type, secondaryTypes, artistId FROM build.summaries WHERE NOT bootlegOnly
         ),
@@ -74,46 +71,27 @@ def collect(con: duckdb.DuckDBPyConnection, folder: Path) -> None:
         GROUP BY deezer_artists.key
     """)
     con.execute("""
-        CREATE OR REPLACE TABLE changed AS
+        CREATE OR REPLACE TEMP TABLE changed AS
         SELECT row_number() OVER () AS n, * FROM (SELECT * FROM fresh EXCEPT SELECT * FROM sent)
     """)
-    con.execute("CREATE OR REPLACE TABLE removed AS SELECT row_number() OVER () AS n, key FROM sent ANTI JOIN fresh USING (key)")
-
-
-def text(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def blob(value) -> str:
-    return f"X'{value.hex}'" if value else "NULL"
-
-
-def upserts(rows: list[tuple]) -> str:
-    lines = []
-    for start in range(0, len(rows), ROWS_PER_INSERT):
-        values = ",\n".join(f"({text(key)},{blob(recording)},{blob(album)},{blob(artist)})"
-                            for key, recording, album, artist in rows[start:start + ROWS_PER_INSERT])
-        lines.append(f"INSERT INTO ids (key, recording, album, artist) VALUES\n{values}\n"
-                     "ON CONFLICT(key) DO UPDATE SET recording=excluded.recording, album=excluded.album, artist=excluded.artist;")
-    return "\n".join(lines) + "\n"
+    con.execute("CREATE OR REPLACE TEMP TABLE removed AS SELECT row_number() OVER () AS n, key FROM sent ANTI JOIN fresh USING (key)")
 
 
 def send(bulk: bool, dry_run: bool) -> None:
-    con = connect()
-    if not bulk and not con.execute("SELECT count(*) FROM sent").fetchone()[0]:
-        log("ids: not seeded yet. Run ids.py seed to send the first copy.")
-        return
-    folder = work / "ids"
-    folder.mkdir(exist_ok=True)
-    asyncio.run(export(folder))
-    collect(con, folder)
-    total = con.execute("SELECT count(*) FROM fresh").fetchone()[0]
-    changed = con.execute("SELECT count(*) FROM changed").fetchone()[0]
-    removed = con.execute("SELECT count(*) FROM removed").fetchone()[0]
-    log(f"ids: {total} keys, {changed} changed, {removed} removed")
-    if dry_run:
-        return
-    if origin_enabled():
+    with connect() as con:
+        if not bulk and not con.execute("SELECT count(*) FROM sent").fetchone()[0]:
+            raise RuntimeError("IDs not seeded yet. Run ids.py seed-sqlite with the origin tracks database.")
+        folder = work / "ids"
+        folder.mkdir(exist_ok=True)
+        asyncio.run(export(folder))
+        collect(con, folder)
+        total = con.execute("SELECT count(*) FROM fresh").fetchone()[0]
+        changed = con.execute("SELECT count(*) FROM changed").fetchone()[0]
+        removed = con.execute("SELECT count(*) FROM removed").fetchone()[0]
+        log(f"ids: {total} keys, {changed} changed, {removed} removed")
+        if dry_run:
+            return
+        check_limit("ids", changed + removed, SEND_LIMIT, bulk)
         delta_path = work / "tmp" / f"delta-ids-{os.getpid()}.sqlite"
         delta_path.parent.mkdir(parents=True, exist_ok=True)
         for start in range(0, changed, CHUNK_ROWS):
@@ -138,32 +116,7 @@ def send(bulk: bool, dry_run: bool) -> None:
                 if delta_path.exists():
                     delta_path.unlink()
             con.execute(f"DELETE FROM sent WHERE key IN (SELECT key FROM removed WHERE {window})")
-        con.close()
-        log("ids: done (origin)")
-        return
-    if not bulk and changed + removed > SEND_LIMIT:
-        cost = (changed + removed) * ROW_PRICE_PER_MILLION / 1_000_000
-        message = (f"ids: {changed + removed} rows changed, over the limit of {SEND_LIMIT}. Nothing was sent. "
-                   f"Past the monthly D1 allowance they cost about ${cost:.2f}. To send them, run ids.py seed.")
-        log(message)
-        send_gotify("AurralBrainz ID lookup held", message)
-        raise SystemExit(HELD_EXIT)
-    client = D1Client(os.environ["CF_ACCOUNT_ID"], os.environ["CF_API_TOKEN"], os.environ["D1_TRACKS_ID"])
-    client.query(SCHEMA)
-    for start in range(0, changed, CHUNK_ROWS):
-        window = f"n > {start} AND n <= {start + CHUNK_ROWS}"
-        rows = con.execute(f"SELECT key, recording, album, artist FROM changed WHERE {window} ORDER BY n").fetchall()
-        import_again(client, upserts(rows), f"ids-{start}.sql")
-        con.execute(f"DELETE FROM sent WHERE key IN (SELECT key FROM changed WHERE {window})")
-        con.execute(f"INSERT INTO sent SELECT key, recording, album, artist FROM changed WHERE {window}")
-        log(f"ids: {min(start + CHUNK_ROWS, changed)} of {changed} sent")
-    for start in range(0, removed, CHUNK_ROWS):
-        window = f"n > {start} AND n <= {start + CHUNK_ROWS}"
-        keys = [key for (key,) in con.execute(f"SELECT key FROM removed WHERE {window}").fetchall()]
-        import_again(client, "".join(f"DELETE FROM ids WHERE key = {text(key)};\n" for key in keys), f"ids-removed-{start}.sql")
-        con.execute(f"DELETE FROM sent WHERE key IN (SELECT key FROM removed WHERE {window})")
-    con.close()
-    log("ids: done")
+        log("ids: done")
 
 
 def seed_sqlite(tracks_sqlite_path: Path) -> None:
@@ -212,5 +165,7 @@ def seed_sqlite(tracks_sqlite_path: Path) -> None:
 if __name__ == "__main__":
     if sys.argv[1] == "seed-sqlite":
         seed_sqlite(Path(sys.argv[2]))
+    elif sys.argv[1] == "sync":
+        send(os.environ.get("ALLOW_BULK") == "1", os.environ.get("DRY_RUN") == "1")
     else:
-        send(sys.argv[1] == "seed", os.environ.get("DRY_RUN") == "1")
+        raise SystemExit("Expected sync or seed-sqlite")

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -225,7 +226,7 @@ function createTestEnv(rateLimitPerMin = 0) {
 
 describe("aurral-data origin server", () => {
   it("serves docs across plain, gzip, and zdict codecs, resolves aliases, and honors ETags", async () => {
-    const { baseUrl } = await createTestEnv();
+    const { baseUrl, dir } = await createTestEnv();
 
     const health = await fetch(`${baseUrl}/_health`);
     assert.equal(health.status, 200);
@@ -242,6 +243,11 @@ describe("aurral-data origin server", () => {
     });
     assert.equal(notModified.status, 304);
 
+    const existing = new DatabaseSync(join(dir, "docs.sqlite"));
+    existing.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run(
+      "v1/artist/old-a-1", Buffer.from('{"id":"old-a-1"}'), 0, "before-merge",
+    );
+    existing.close();
     const alias = await fetch(`${baseUrl}/v1/artist/old-a-1`);
     assert.equal(alias.status, 200);
     assert.deepEqual(await alias.json(), { id: "a-1", name: "Radiohead", listeners: 500000 });
@@ -263,7 +269,7 @@ describe("aurral-data origin server", () => {
     assert.equal(missing.status, 404);
   });
 
-  it("answers search, legacy search, and /v1/ids with exact D1 worker shapes", async () => {
+  it("answers search, legacy search, and /v1/ids with the expected response shapes", async () => {
     const { baseUrl } = await createTestEnv();
 
     const all = await fetch(`${baseUrl}/v1/search?q=radiohead`);
@@ -436,11 +442,13 @@ describe("aurral-data origin server", () => {
         id: string;
         name: string;
         releaseCount: number;
+        listeners: number;
         filteredCount: number;
         releases: { id: string; catalogNumber: string | null; releaseDate: string | null }[];
       };
       assert.equal(page1.id, "l-warp");
       assert.equal(page1.releaseCount, 3);
+      assert.equal(page1.listeners, 900000);
       assert.equal(page1.filteredCount, 3);
       assert.deepEqual(page1.releases.map((r) => r.id), ["rg-3", "rg-2"]);
       assert.equal(page1.releases[0]?.catalogNumber, "WARP300");
@@ -465,6 +473,7 @@ describe("aurral-data origin server", () => {
       albumDocDb
         .prepare("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)")
         .run("v1/album/rg-3", Buffer.from(JSON.stringify({ id: "rg-3", title: "Newest Album", releases: [] })), 0, "e-rg3");
+      albumDocDb.prepare("INSERT INTO aliases VALUES (?, ?)").run("v1/album/old", "v1/album/rg-3");
       albumDocDb.close();
       const albumWithLabels = (await (await fetch(`${baseUrl}/v1/album/rg-3`)).json()) as {
         labels?: { id: string; name: string; catalogNumber: string | null }[];
@@ -472,6 +481,11 @@ describe("aurral-data origin server", () => {
       assert.deepEqual(albumWithLabels.labels, [
         { id: "l-warp", name: "Warp Records", catalogNumber: "WARP300" },
       ]);
+
+      const alias = await fetch(`${baseUrl}/v1/album/old`);
+      assert.deepEqual(await alias.json(), albumWithLabels);
+      const etag = alias.headers.get("etag");
+      assert.ok(etag);
 
       const delta2 = join(dir, "labels-delta-2.sqlite");
       const db2 = new DatabaseSync(delta2);
@@ -496,6 +510,13 @@ describe("aurral-data origin server", () => {
       db2.exec("CREATE INDEX idx_delta_lr_pair ON label_releases(label_id, album_id)");
       db2.close();
       applyDeltaFile(dir, "labels", delta2, 0);
+
+      const changed = await fetch(`${baseUrl}/v1/album/rg-3`, { headers: { "If-None-Match": etag } });
+      assert.equal(changed.status, 200);
+      assert.notEqual(changed.headers.get("etag"), etag);
+      assert.deepEqual((await changed.json()).labels, [
+        { id: "l-warp", name: "Warp Records", catalogNumber: "WARP301" },
+      ]);
 
       const updated = (await (await fetch(`${baseUrl}/v1/label/l-warp?limit=10`)).json()) as {
         releases: { id: string; catalogNumber: string | null }[];

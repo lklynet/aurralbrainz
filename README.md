@@ -34,7 +34,7 @@ Merged MBIDs resolve via alias/redirect tables so old IDs keep working. Non-Lati
 ## How it builds
 
 1. **Mirror.** A MusicBrainz database-only mirror from [musicbrainz-docker](https://github.com/metabrainz/musicbrainz-docker), replicated daily.
-2. **Export.** `aurral_data/export.py` reads artists, release groups, and labels from the mirror as JSON lines (`all`, `since <ISO time>`, or IDs on stdin). Incremental album exports also compare the mirror's primary types, secondary types, and release statuses with the build store so corrections get through even when timestamps stay the same.
+2. **Export.** `aurral_data/export.py` reads artists, release groups, and labels from the mirror as JSON lines (`all`, `since <ISO time>`, or IDs on stdin). Incremental exports also compare album classifications and label memberships with the mirror to catch corrections and removed links that timestamps alone can miss.
 3. **ListenBrainz.** `listenbrainz/reduce_artists.py` and `reduce_tracks.py` reduce one full dump, then each daily incremental, to per-user artist, recording, and release counts.
 4. **Similar artists.** `similarity/mb_features.sql` exports MusicBrainz relationships, `top_users.py` keeps each user's top 1,000 artists, and `similarity/build.py` scores candidates with the LightGBM model in `similarity/model` and writes `similar.parquet`.
 5. **Build & publish.** `aurral_data/build.py` maintains a DuckDB store (`build.duckdb`), ingests exports, enriches artist photos/covers (`wikidata_images.py`, `catalog_artwork.py`), and streams changed documents as gzipped SQLite deltas to the origin (`origin/apply.ts`).
@@ -115,7 +115,7 @@ sh $REPO/deploy/seed.sh
 
 ### 4. Start the origin server
 
-Build the initial SQLite databases (`docs.sqlite`, `artists.sqlite`, `albums.sqlite`, `tracks.sqlite`, `labels.sqlite`), copy them to your origin host's local NVMe data directory, and run `origin/Dockerfile` (Node 24, `DATA_DIR=/data`, `PORT=8081`) behind Caddy or another reverse proxy + CDN.
+Run `sh $REPO/deploy/seed_origin.sh` to build the initial SQLite databases in `$DATA_DIR/origin-seed` (`docs.sqlite`, `artists.sqlite`, `albums.sqlite`, `tracks.sqlite`, `labels.sqlite`). Copy them to your origin host's local NVMe data directory, and run `origin/Dockerfile` (Node 24, `DATA_DIR=/data`, `PORT=8081`) behind Caddy or another reverse proxy + CDN.
 
 ### 5. Enable daily sync
 
@@ -130,7 +130,8 @@ In Aurral, open Settings, search for **Metadata**, and enter your hostname in **
 
 ## Safeguards and monitoring
 
-- **Bulk guards.** `UPLOAD_LIMIT` (default 100,000 docs), `SEARCH_LIMIT` (default 100,000 rows), and `IDS_LIMIT` (default 200,000 keys) halt a run with exit code 3 and alert if an unexpected change touches too much of the catalog at once. Override intentionally with `ALLOW_BULK=1`, or preview with `DRY_RUN=1`.
+- **Bulk guards.** Each document stage checks `UPLOAD_LIMIT` (100,000 documents and aliases). Each search index checks `SEARCH_LIMIT` (100,000 entities including deletions). ID sync checks `IDS_LIMIT` (200,000 keys including deletions). The monthly stats refresh raises the document and search defaults to 750,000 and 2,500,000. An oversized stage exits with code 3 before sending its first batch. Earlier stages can already be published.
+- **Preview and retry.** Run `DRY_RUN=1 sh $REPO/deploy/daily.sh` to preview pending changes from the current build store. This skips ingestion, artwork and stats refreshes, publication, backups, status updates and watermark changes. After reviewing the counts, raise the relevant limit for that run or use `ALLOW_BULK=1` to bypass all three guards.
 - **State backups.** `published.db`, `search-state.db`, `ids.duckdb`, and `zdict.bin` in `WORK` track what the origin already has. Each successful run copies them to `$DATA_DIR/state-backup/`.
 - **Retries.** The systemd unit restarts a failed run up to three times, five minutes apart. A held bulk limit (exit 3) does not restart.
 - **Staleness watchdog.** `deploy/watch.sh` reads `_meta/status.json` and alerts via Gotify when the last good run is more than 30 hours old. Run it on a different host than the build server with `STATUS_URL`, `GOTIFY_URL`, and `GOTIFY_TOKEN` in `/etc/aurral-data-watch.env` and `aurral-data-watch.timer` enabled.

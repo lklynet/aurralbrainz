@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import time
 import zlib
+from collections.abc import Iterable
 from pathlib import Path
 
 CODEC_PLAIN = 0
@@ -171,7 +172,7 @@ def write_labels_delta(
     cols: tuple[str, ...],
     upserts: list[tuple],
     deletes: list[str],
-    releases: list[tuple],
+    releases: Iterable[tuple],
     redirects: list[tuple[str, str]],
 ) -> None:
     if path.exists():

@@ -1,5 +1,4 @@
 import asyncio
-import gzip
 import hashlib
 import json
 import os
@@ -7,10 +6,9 @@ import re
 import shutil
 import sqlite3
 import sys
-import threading
+import tempfile
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -39,9 +37,6 @@ POPULAR_TRACKS_MIN = 4
 POPULAR_TRACKS_FLOOR = 100
 POPULAR_TRACKS_MAX = 3
 GENRE_ARTISTS_LIMIT = 200
-CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400"
-FRESH_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400"
-POOL_STATS_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800"
 POOL_LISTENER_BUCKETS = (
     (10, 50),
     (50, 200),
@@ -59,7 +54,6 @@ VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 UPLOAD_LIMIT = int(os.environ.get("UPLOAD_LIMIT", "100000"))
 UPLOAD_BATCH = 2000
 ORIGIN_DELTA_BATCH = int(os.environ.get("ORIGIN_DELTA_BATCH", "50000"))
-WRITE_PRICE_PER_MILLION = 4.50
 HELD_EXIT = 3
 ARTIST_IMAGE_RANK = {"poster": 0, "artist": 1, "thumb": 2, "fanart": 3, "background": 4, "banner": 8, "logo": 9}
 COVER_KINDS = {"front", "cover", "albumcover"}
@@ -149,13 +143,13 @@ class Enrichment:
 
 def records(path: Path):
     enrichment = Enrichment()
-    with path.open() as source:
-        for line in source:
-            try:
+    try:
+        with path.open() as source:
+            for line in source:
                 record = json.loads(line)
-            except ValueError:
-                continue
-            yield enrichment.apply(record["t"], record["v"])
+                yield enrichment.apply(record["t"], record["v"])
+    finally:
+        enrichment.db.close()
 
 
 def clean(value) -> str:
@@ -449,8 +443,12 @@ def upsert(con: duckdb.DuckDBPyConnection, tables: tuple[str, ...], merged: list
         con.execute(f"CREATE TABLE IF NOT EXISTS {name} ({spec}{EXTRA_COLUMNS.get(name, '')})")
         listed = "{" + ", ".join(f"'{column}': '{kind}'" for column, kind in columns.items()) + "}"
         con.execute(f"CREATE OR REPLACE TABLE staged AS SELECT * FROM read_json('{work / name}.jsonl', format='newline_delimited', columns={listed}, maximum_object_size=268435456)")
-        con.execute(f"DELETE FROM {name} WHERE {key} IN (SELECT {key} FROM staged)")
-        con.execute(f"DELETE FROM {name} WHERE {key}::VARCHAR IN (SELECT unnest(?::VARCHAR[]))", [merged])
+        if name == tables[0]:
+            con.execute(f"CREATE OR REPLACE TEMP TABLE touched AS SELECT {key} AS id FROM staged UNION ALL SELECT unnest(?::UUID[])", [merged])
+        if key == "recording":
+            con.execute(f"DELETE FROM {name} WHERE recording IN (SELECT recording FROM staged)")
+        else:
+            con.execute(f"DELETE FROM {name} WHERE {key} IN (SELECT id FROM touched)")
         con.execute(f"INSERT INTO {name} BY NAME SELECT * FROM staged")
         con.execute("DROP TABLE staged")
         (work / f"{name}.jsonl").unlink()
@@ -533,6 +531,15 @@ def changed_album_classifications(con: duckdb.DuckDBPyConnection, snapshot: Path
         WHERE incoming.type IS DISTINCT FROM previous.type
            OR list_sort(incoming.secondaryTypes::VARCHAR[]) IS DISTINCT FROM previous.secondaryTypes
            OR list_sort(incoming.releaseStatuses::VARCHAR[]) IS DISTINCT FROM previous.releaseStatuses
+    """, [str(snapshot)]).fetchall()}
+
+
+def labels_missing_releases(con: duckdb.DuckDBPyConnection, snapshot: Path) -> set[str]:
+    return {label for (label,) in con.execute("""
+        SELECT DISTINCT previous.label::VARCHAR
+        FROM label_releases previous
+        ANTI JOIN read_csv(?, auto_detect = false, header = false, delim = ',',
+                           columns = {'label': 'UUID', 'rg': 'UUID'}) incoming USING (label, rg)
     """, [str(snapshot)]).fetchall()}
 
 
@@ -621,180 +628,116 @@ def artist_pieces(con: duckdb.DuckDBPyConnection) -> None:
     log("artists: pieces built")
 
 
+def check_limit(stage: str, changed: int, limit: int, bulk: bool) -> None:
+    if bulk or changed <= limit:
+        return
+    message = (f"{stage}: {changed} changes exceed the limit of {limit}. Nothing sent for this stage. "
+               "Review with DRY_RUN=1 or publish with ALLOW_BULK=1.")
+    log(message)
+    send_gotify("AurralBrainz publish held", message)
+    raise SystemExit(HELD_EXIT)
+
+
 class Publisher:
     def __init__(self, dry_run: bool):
         self.dry_run = dry_run
-        self.origin_seed_path = Path(os.environ["ORIGIN_SEED_DB"]) if os.environ.get("ORIGIN_SEED_DB") else None
-        self.use_origin = not dry_run and (self.origin_seed_path is not None or origin_enabled())
+        seed = os.environ.get("ORIGIN_SEED_DB")
+        if not dry_run and not seed and not origin_enabled():
+            raise RuntimeError("Configure ORIGIN_SSH or ORIGIN_LOCAL_DIR before publishing")
+        self.bulk = os.environ.get("ALLOW_BULK") == "1"
         self.state = sqlite3.connect(work / "published.db")
         self.state.execute("CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, hash TEXT NOT NULL)")
-        self.local = threading.local()
-        self.pool = None if self.use_origin else ThreadPoolExecutor(24, initializer=None if dry_run else self.connect)
-        self.pending: list[tuple[str, str, bytes, str]] = []
-        self.origin_docs: list[tuple[str, bytes, int, str]] = []
-        self.origin_aliases: list[tuple[str, str]] = []
-        self.origin_state: list[tuple[str, str]] = []
-        self.zdict = load_zdict(work, work / "build.duckdb") if self.use_origin else None
-        self.seed_db = open_seed_docs_db(self.origin_seed_path, self.zdict) if (self.origin_seed_path and self.zdict) else None
-        self.uploaded = 0
-        self.held = 0
-        self.streaming = dry_run or self.use_origin or os.environ.get("ALLOW_BULK") == "1"
-        if not dry_run and not self.use_origin:
-            import socket
-            if not getattr(socket.getaddrinfo, "_aurral_locked", False):
-                orig_getaddrinfo = socket.getaddrinfo
-                dns_lock = threading.Lock()
-                def locked_getaddrinfo(*args, **kwargs):
-                    with dns_lock:
-                        return orig_getaddrinfo(*args, **kwargs)
-                locked_getaddrinfo._aurral_locked = True
-                socket.getaddrinfo = locked_getaddrinfo
+        self.zdict = None if dry_run else load_zdict(work, work / "build.duckdb")
+        self.seed_db = open_seed_docs_db(Path(seed), self.zdict) if seed and not dry_run else None
         self.sample = Writer(work / "sample.jsonl") if dry_run else None
+        self.docs: list[tuple[str, bytes, int, str]] = []
+        self.aliases: list[tuple[str, str]] = []
+        self.hashes: list[tuple[str, str]] = []
+        self.changed = 0
+        self.uploaded = 0
+        self.deltas: list[tuple[Path, list[tuple[str, str]]]] = []
+        (work / "tmp").mkdir(exist_ok=True)
+        self.staging = tempfile.TemporaryDirectory(dir=work / "tmp")
 
-    def connect(self) -> None:
-        # Threads sharing one client share its SSL context, and concurrent handshakes on it segfault in libcrypto.
-        import boto3
-        from botocore.config import Config
-        self.local.s3 = boto3.session.Session().client(
-            "s3", endpoint_url=os.environ["R2_ENDPOINT"], region_name="auto",
-            aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-            aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
-            config=Config(retries={"max_attempts": 8, "mode": "adaptive"}),
-        )
-
-    @property
-    def changed(self) -> int:
-        return self.uploaded + len(self.pending) + len(self.origin_docs) + self.held
-
-    def add(self, path: str, document: dict, aliases: list[str] = (), cache_control: str = CACHE_CONTROL) -> None:
+    def add(self, path: str, document: dict, aliases: list[str] = ()) -> None:
         raw = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
         digest = hashlib.sha1(raw).hexdigest()
         canonical = f"{VERSION}/{path}"
-        alias_keys = [f"{VERSION}/{path.rsplit('/', 1)[0]}/{alias}" for alias in aliases if alias]
-
-        if self.use_origin:
-            if self.seed_db is not None:
-                body, codec = compress_doc(raw, self.zdict)
-                self.origin_docs.append((canonical, body, codec, digest))
-                for alias_key in alias_keys:
-                    self.origin_aliases.append((alias_key, canonical))
-                self.origin_state.append((canonical, digest))
-                for alias_key in alias_keys:
-                    self.origin_state.append((alias_key, digest))
-                if len(self.origin_docs) >= UPLOAD_BATCH:
-                    self.flush()
-                return
-
-            known_canonical = self.state.execute("SELECT hash FROM files WHERE key = ?", (canonical,)).fetchone()
-            canonical_changed = not (known_canonical and known_canonical[0] == digest)
-            changed_aliases: list[str] = []
-            for alias_key in alias_keys:
-                known = self.state.execute("SELECT hash FROM files WHERE key = ?", (alias_key,)).fetchone()
-                if not (known and known[0] == digest):
-                    changed_aliases.append(alias_key)
-
-            if canonical_changed:
-                body, codec = compress_doc(raw, self.zdict)
-                self.origin_docs.append((canonical, body, codec, digest))
-                self.origin_state.append((canonical, digest))
-            for alias_key in changed_aliases:
-                self.origin_aliases.append((alias_key, canonical))
-                self.origin_state.append((alias_key, digest))
-            if len(self.origin_docs) >= ORIGIN_DELTA_BATCH:
-                self.flush()
-            return
-
-        body = None
-        for key in [canonical, *alias_keys]:
-            known = self.state.execute("SELECT hash FROM files WHERE key = ?", (key,)).fetchone()
-            if known and known[0] == digest:
+        alias_keys = [f"{canonical.rsplit('/', 1)[0]}/{alias}" for alias in aliases if alias]
+        for key in (canonical, *alias_keys):
+            if self.seed_db is None:
+                known = self.state.execute("SELECT hash FROM files WHERE key = ?", (key,)).fetchone()
+                if known == (digest,):
+                    continue
+            self.changed += 1
+            if self.dry_run:
+                if self.changed <= 50:
+                    self.sample.write({"key": key, "bytes": len(raw), "doc": document})
                 continue
-            if self.held:
-                self.held += 1
-            elif not self.streaming and len(self.pending) >= UPLOAD_LIMIT:
-                self.held = len(self.pending) + 1
-                self.pending = []
+            if self.seed_db is None and not self.bulk and self.changed > UPLOAD_LIMIT:
+                continue
+            if key == canonical:
+                body, codec = compress_doc(raw, self.zdict)
+                self.docs.append((key, body, codec, digest))
             else:
-                body = body or gzip.compress(raw, 6)
-                self.pending.append((key, digest, body, cache_control))
-        if self.streaming and len(self.pending) >= UPLOAD_BATCH:
+                self.aliases.append((key, canonical))
+            self.hashes.append((key, digest))
+        if len(self.hashes) >= (UPLOAD_BATCH if self.seed_db is not None else ORIGIN_DELTA_BATCH):
             self.flush()
 
-    def finish(self, stage: str) -> None:
-        if self.held:
-            cost = self.held * WRITE_PRICE_PER_MILLION / 1_000_000
-            message = (f"{stage}: {self.held} files changed, over the limit of {UPLOAD_LIMIT}. Nothing was uploaded. "
-                       f"Uploading them costs about ${cost:.2f}. To publish, run daily.sh with ALLOW_BULK=1.")
-            log(message)
-            send_gotify("AurralBrainz upload held", message)
-            raise SystemExit(HELD_EXIT)
-        self.flush()
-        if self.seed_db is not None:
-            self.seed_db.commit()
-            self.seed_db.close()
-            self.seed_db = None
-
-    def put(self, item: tuple[str, str, bytes, str]) -> None:
-        key, _, body, cache_control = item
-        if self.dry_run:
-            return
-        from botocore.exceptions import ClientError
-        for attempt in range(8):
-            try:
-                self.local.s3.put_object(Bucket=os.environ["R2_BUCKET"], Key=key, Body=body, ContentEncoding="gzip",
-                                   ContentType="application/json; charset=utf-8", CacheControl=cache_control)
-                return
-            except ClientError as error:
-                status = error.response["ResponseMetadata"].get("HTTPStatusCode", 0)
-                if attempt == 7 or status != 429 and status < 500:
-                    raise
-                time.sleep(min(300, 5 * 2 ** attempt))
-
     def flush(self) -> None:
-        if self.use_origin:
-            docs, self.origin_docs = self.origin_docs, []
-            aliases, self.origin_aliases = self.origin_aliases, []
-            state_rows, self.origin_state = self.origin_state, []
-            if not docs and not aliases:
-                return
-            if self.seed_db is not None:
-                if docs:
-                    self.seed_db.executemany("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)", docs)
-                if aliases:
-                    self.seed_db.executemany("INSERT OR REPLACE INTO aliases VALUES (?, ?)", aliases)
-                self.seed_db.commit()
-            else:
-                delta_path = work / "tmp" / f"delta-docs-{os.getpid()}-{int(time.time() * 1000)}.sqlite"
-                delta_path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    write_docs_delta(delta_path, docs, aliases)
-                    push_delta("docs", delta_path)
-                finally:
-                    if delta_path.exists():
-                        delta_path.unlink()
-            if state_rows and os.environ.get("SKIP_STATE_UPDATE") != "1":
-                self.state.executemany("INSERT OR REPLACE INTO files VALUES (?, ?)", state_rows)
-                self.state.commit()
-            self.uploaded += len(docs) + len(aliases)
+        if not self.hashes:
             return
-
-        pending, self.pending = self.pending, []
-        for start in range(0, len(pending), UPLOAD_BATCH):
-            batch = pending[start:start + UPLOAD_BATCH]
-            list(self.pool.map(self.put, batch))
-            if self.dry_run:
-                with (work / "digests.tsv").open("a") as digests:
-                    digests.writelines(f"{key}\t{digest}\n" for key, digest, _, _ in batch)
-                for key, digest, body, _ in batch[:50]:
-                    self.sample.write({"key": key, "bytes": len(body), "doc": json.loads(gzip.decompress(body))})
+        if self.seed_db is not None:
+            self.seed_db.executemany("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)", self.docs)
+            self.seed_db.executemany("INSERT OR REPLACE INTO aliases VALUES (?, ?)", self.aliases)
+            self.seed_db.commit()
+            self.record(self.hashes)
+        else:
+            path = Path(self.staging.name) / f"{len(self.deltas)}.sqlite"
+            write_docs_delta(path, self.docs, self.aliases)
+            if self.bulk:
+                self.push(path, self.hashes)
             else:
-                self.state.executemany("INSERT OR REPLACE INTO files VALUES (?, ?)", [(k, d) for k, d, _, _ in batch])
-                self.state.commit()
-            self.uploaded += len(batch)
+                self.deltas.append((path, self.hashes))
+        self.docs.clear()
+        self.aliases.clear()
+        self.hashes = []
+
+    def record(self, hashes: list[tuple[str, str]]) -> None:
+        if os.environ.get("SKIP_STATE_UPDATE") != "1":
+            self.state.executemany("INSERT OR REPLACE INTO files VALUES (?, ?)", hashes)
+            self.state.commit()
+        self.uploaded += len(hashes)
+
+    def push(self, path: Path, hashes: list[tuple[str, str]]) -> None:
+        push_delta("docs", path)
+        self.record(hashes)
+        path.unlink()
+
+    def finish(self, stage: str) -> None:
+        try:
+            if self.dry_run:
+                log(f"{stage}: {self.changed} changes (dry run)")
+                return
+            if self.seed_db is None:
+                check_limit(stage, self.changed, UPLOAD_LIMIT, self.bulk)
+            self.flush()
+            for path, hashes in self.deltas:
+                self.push(path, hashes)
+        finally:
+            self.state.close()
+            if self.seed_db is not None:
+                self.seed_db.close()
+            if self.sample is not None:
+                self.sample.close()
+            self.staging.cleanup()
 
 
 def publish_artists(publisher: Publisher, only: set[str] | None) -> None:
     con = connect()
+    if publisher.dry_run:
+        con.begin()
     if not os.environ.get("SKIP_PIECES"):
         artist_pieces(con)
     count = 0
@@ -925,6 +868,8 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
 
 def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
     con = connect()
+    if publisher.dry_run:
+        con.begin()
     con.execute('ALTER TABLE album_docs ADD COLUMN IF NOT EXISTS "tracks_digest" VARCHAR')
     con.execute(f"""
         CREATE OR REPLACE TABLE piece_album_tracks AS
@@ -948,6 +893,7 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
         {where_clause}
     """)
     done: list[tuple[str, int]] = []
+    count = 0
     while rows := cursor.fetchmany(5000):
         for rg, doc, aliases, listeners, tracks in rows:
             if only is not None and rg not in only:
@@ -961,9 +907,10 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
                     if track["recordingId"] in popular:
                         track["popular"] = True
             publisher.add(f"album/{rg}", document, aliases)
-            if publisher.seed_db is None:
+            count += 1
+            if publisher.seed_db is None and not publisher.dry_run:
                 done.append((rg, listeners))
-        log(f"albums: {publisher.uploaded + len(publisher.origin_docs) + len(publisher.pending)} written, {publisher.changed} changed")
+        log(f"albums: {count} written, {publisher.changed} changed")
     publisher.finish("albums")
     log(f"albums: {publisher.uploaded} uploads")
     if not publisher.dry_run and done:
@@ -1010,7 +957,7 @@ def publish_fresh(publisher: Publisher) -> None:
     releases = [{"id": rg, "title": title, "type": kind, "secondaryTypes": secondary, "releaseStatuses": statuses, "releaseDate": date,
                  "cover": cover, "artistIds": artists, "artistName": name}
                 for rg, title, kind, secondary, statuses, date, cover, artists, name in rows]
-    publisher.add("fresh-releases", {"days": FRESH_RELEASE_DAYS, "releases": releases}, cache_control=FRESH_CACHE_CONTROL)
+    publisher.add("fresh-releases", {"days": FRESH_RELEASE_DAYS, "releases": releases})
     publisher.finish("fresh")
     log(f"fresh: {len(releases)} releases, {publisher.uploaded} uploads")
 
@@ -1143,7 +1090,7 @@ def publish_pool_stats(publisher: Publisher) -> None:
     con = connect()
     doc = build_pool_stats(con)
     con.close()
-    publisher.add("pool-stats", doc, cache_control=POOL_STATS_CACHE_CONTROL)
+    publisher.add("pool-stats", doc)
     publisher.finish("pool-stats")
     log(f"pool-stats: {doc['artists']['total']} artists, {len(doc['genres'])} genres, {publisher.uploaded} uploads")
 
@@ -1261,6 +1208,8 @@ def send_gotify(title: str, message: str, priority: int = 8) -> None:
 
 def publish_status(state: str, started_at: int, error: str | None = None) -> None:
     import datetime
+    if os.environ.get("DRY_RUN") == "1":
+        return
     now = int(time.time())
     watermark_path = root / "state" / "watermark"
     watermark = watermark_path.read_text().strip() if watermark_path.exists() else None
@@ -1327,24 +1276,6 @@ def publish_status(state: str, started_at: int, error: str | None = None) -> Non
         finally:
             if delta_path.exists():
                 delta_path.unlink()
-    elif os.environ.get("R2_ENDPOINT") and os.environ.get("R2_BUCKET"):
-        import boto3
-        from botocore.config import Config
-        s3 = boto3.client(
-            "s3", endpoint_url=os.environ["R2_ENDPOINT"], region_name="auto",
-            aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-            aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
-            config=Config(retries={"max_attempts": 5, "mode": "adaptive"}),
-        )
-        s3.put_object(
-            Bucket=os.environ["R2_BUCKET"],
-            Key="_meta/status.json",
-            Body=payload,
-            ContentType="application/json; charset=utf-8",
-            CacheControl="no-store",
-        )
-        log(f"status: uploaded _meta/status.json ({state})")
-
     if state != "ok":
         send_gotify(
             "AurralBrainz daily pipeline failed",

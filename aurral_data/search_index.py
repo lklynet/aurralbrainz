@@ -561,57 +561,23 @@ def build_tracks_db(con: duckdb.DuckDBPyConnection, out_path: Path, min_listener
     return rowid
 
 
-def labels_query() -> str:
-    return """
-        WITH label_stats AS (
-            SELECT
-                lr.label,
-                count(DISTINCT lr.rg)::BIGINT AS release_count,
-                coalesce(sum(coalesce(st.listeners, 0)), 0)::BIGINT AS listeners,
-                md5(string_agg(
-                    lr.rg::VARCHAR || ':' || coalesce(lr.catalogNumber, '') || ':' || coalesce(s.firstReleaseDate, '') || ':' || coalesce(s.cover, ''),
-                    '|' ORDER BY lr.rg::VARCHAR
-                )) AS releases_digest
-            FROM label_releases lr
-            JOIN summaries s ON s.rg = lr.rg
-            LEFT JOIN album_stats st ON st.rg = s.rg
-            WHERE NOT s.bootlegOnly
-            GROUP BY lr.label
-        )
-        SELECT
-            l.id::VARCHAR,
-            l.name,
-            l.type,
-            l.country,
-            coalesce(l.disambiguation, ''),
-            coalesce(l.aliases, []),
-            coalesce(l.links, '[]'),
-            coalesce(ls.release_count, 0),
-            coalesce(ls.listeners, 0),
-            coalesce(ls.releases_digest, ''),
-            coalesce(l.oldIds, [])
-        FROM labels l
-        LEFT JOIN label_stats ls ON ls.label = l.id
-    """
-
-
 def label_releases_query(filter_clause: str = "") -> str:
     return f"""
         WITH dedup_core AS (
             SELECT DISTINCT ON (id) id, name FROM core
         )
         SELECT
-            lr.label::VARCHAR,
-            s.rg::VARCHAR,
+            lr.label::VARCHAR AS label_id,
+            s.rg::VARCHAR AS album_id,
             lr.catalogNumber,
             s.title,
-            s.artistId::VARCHAR,
-            coalesce(c.name, ''),
-            coalesce(s.type, 'Album'),
-            coalesce(s.secondaryTypes, []),
+            s.artistId::VARCHAR AS artist_id,
+            coalesce(c.name, '') AS artist_name,
+            coalesce(s.type, 'Album') AS album_type,
+            to_json(coalesce(s.secondaryTypes, []))::VARCHAR AS secondary_types,
             s.firstReleaseDate,
             s.cover,
-            coalesce(st.listeners, 0)
+            coalesce(st.listeners, 0) AS listeners
         FROM label_releases lr
         JOIN summaries s ON s.rg = lr.rg
         LEFT JOIN dedup_core c ON c.id = s.artistId
@@ -621,65 +587,69 @@ def label_releases_query(filter_clause: str = "") -> str:
     """
 
 
+def label_releases(con, filter_clause: str = ""):
+    cursor = con.execute(label_releases_query(filter_clause))
+    while rows := cursor.fetchmany(25_000):
+        yield from rows
+
+
+def labels_query() -> str:
+    return f"""
+        WITH label_stats AS (
+            SELECT label_id::UUID AS label,
+                   count(*) AS release_count,
+                   sum(listeners)::BIGINT AS listeners,
+                   bit_xor(md5_number(to_json(r)))::VARCHAR AS releases_digest
+            FROM ({label_releases_query()}) r
+            GROUP BY label_id
+        )
+        SELECT
+            l.id::VARCHAR,
+            l.name,
+            l.type,
+            l.country,
+            coalesce(l.disambiguation, ''),
+            coalesce(l.aliases, []),
+            coalesce(l.links, '[]'),
+            coalesce(ls.release_count, 0) AS release_count,
+            coalesce(ls.listeners, 0),
+            coalesce(ls.releases_digest, '') AS releases_digest,
+            coalesce(l.oldIds, [])
+        FROM labels l
+        LEFT JOIN label_stats ls ON ls.label = l.id
+    """
+
+
+def label_rows(con, order: str = ""):
+    cursor = con.execute(labels_query() + order)
+    while rows := cursor.fetchmany(25_000):
+        for lid, name, ltype, country, disambig, aliases_raw, links_raw, release_count, listeners, digest, old_ids in rows:
+            aliases = [a for a in aliases_raw if isinstance(a, str) and a.strip()][:MAX_ALIASES]
+            yield (
+                lid, name, fold_key(name), ltype, country, disambig,
+                json.dumps(aliases, separators=(",", ":"), ensure_ascii=False), links_raw,
+                search_folded((name,), ((name, aliases),)), release_count, listeners,
+                digest, sorted(old.strip() for old in old_ids if old and old.strip() and old != lid),
+            )
+
+
 def build_labels_db(con: duckdb.DuckDBPyConnection, out_path: Path) -> int:
     if not table_exists(con, "labels"):
         log("search/labels: labels table not present in build.duckdb, skipping")
         return 0
     log("search/labels: querying build.duckdb")
     db = init_sqlite(out_path, LABELS_SCHEMA)
-    cursor = con.execute(labels_query() + " ORDER BY coalesce(ls.listeners, 0) DESC, coalesce(ls.release_count, 0) DESC, l.id ASC")
+    redirects = []
+    order = " ORDER BY coalesce(ls.listeners, 0) DESC, coalesce(ls.release_count, 0) DESC, l.id ASC"
     rowid = 0
-    redirects: list[tuple[str, str]] = []
-    while rows := cursor.fetchmany(25_000):
-        batch = []
-        for lid, name, ltype, country, disambig, aliases_raw, links_raw, release_count, listeners, _digest, old_ids in rows:
-            rowid += 1
-            aliases_list = [a for a in (aliases_raw or []) if isinstance(a, str) and a.strip()][:MAX_ALIASES]
-            for old_id in old_ids or []:
-                if isinstance(old_id, str) and old_id.strip() and old_id != lid:
-                    redirects.append((old_id.strip(), lid))
-            batch.append((
-                rowid,
-                lid,
-                name,
-                fold_key(name),
-                ltype,
-                country,
-                disambig or "",
-                json.dumps(aliases_list, separators=(",", ":"), ensure_ascii=False),
-                links_raw if isinstance(links_raw, str) else "[]",
-                search_folded((name,), ((name, aliases_list),)),
-                int(release_count or 0),
-                int(listeners or 0),
-            ))
-        db.executemany("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch)
-        db.commit()
-    if redirects:
-        db.executemany("INSERT OR REPLACE INTO label_redirects VALUES (?, ?)", redirects)
-        db.commit()
-
-    rel_count = 0
-    rel_cursor = con.execute(label_releases_query())
-    while rows := rel_cursor.fetchmany(25_000):
-        batch = [
-            (
-                label_id,
-                album_id,
-                cat,
-                title,
-                artist_id,
-                artist_name,
-                album_type,
-                json.dumps(sec_types or [], separators=(",", ":"), ensure_ascii=False),
-                rel_date,
-                cover,
-                int(listeners or 0),
-            )
-            for label_id, album_id, cat, title, artist_id, artist_name, album_type, sec_types, rel_date, cover, listeners in rows
-        ]
-        db.executemany("INSERT OR REPLACE INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch)
-        db.commit()
-        rel_count += len(batch)
+    for rowid, row in enumerate(label_rows(con, order), 1):
+        db.execute("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rowid, *row[:-2]))
+        redirects.extend((old, row[0]) for old in row[-1])
+    db.executemany("INSERT OR REPLACE INTO label_redirects VALUES (?, ?)", redirects)
+    rel_count = db.executemany(
+        "INSERT OR REPLACE INTO label_releases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", label_releases(con)
+    ).rowcount
+    db.commit()
 
     log(f"search/labels: building indexes & FTS5 ({rowid} labels, {rel_count} releases)")
     db.executescript(LABELS_INDEXES)

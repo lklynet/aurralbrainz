@@ -226,12 +226,11 @@ class BuildChurnTest(unittest.TestCase):
         publisher = self.build.Publisher(dry_run=True)
         self.addCleanup(publisher.state.close)
         self.addCleanup(publisher.sample.close)
-        self.addCleanup(publisher.pool.shutdown)
         orig_add = publisher.add
 
-        def capture(path, document, aliases=(), cache_control=self.build.CACHE_CONTROL):
+        def capture(path, document, aliases=()):
             published.append((path, document["listeners"]))
-            return orig_add(path, document, aliases, cache_control)
+            return orig_add(path, document, aliases)
 
         publisher.add = capture
         self.build.publish_albums(publisher, None)

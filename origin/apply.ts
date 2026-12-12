@@ -272,7 +272,11 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
         const stmt = db.prepare(
           "INSERT OR REPLACE INTO main.docs (key, body, codec, etag) SELECT key, body, codec, etag FROM delta.docs WHERE rowid > ? AND rowid <= ?",
         );
+        const clearAliases = db.prepare(
+          "DELETE FROM main.aliases WHERE alias IN (SELECT key FROM delta.docs WHERE rowid > ? AND rowid <= ?)",
+        );
         docsCount = runByRowid(db, "docs", (lo, hi) => {
+          clearAliases.run(lo, hi);
           stmt.run(lo, hi);
         });
       }
@@ -282,7 +286,11 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
         const stmt = db.prepare(
           "INSERT OR REPLACE INTO main.aliases (alias, target) SELECT alias, target FROM delta.aliases WHERE rowid > ? AND rowid <= ?",
         );
+        const clearDocs = db.prepare(
+          "DELETE FROM main.docs WHERE key IN (SELECT alias FROM delta.aliases WHERE rowid > ? AND rowid <= ?)",
+        );
         aliasesCount = runByRowid(db, "aliases", (lo, hi) => {
+          clearDocs.run(lo, hi);
           stmt.run(lo, hi);
         });
       }

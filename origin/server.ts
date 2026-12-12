@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -155,6 +156,7 @@ type LabelDetail = SearchLabel & {
 };
 
 type DocRow = {
+  key: string;
   body: Uint8Array;
   codec: number;
   etag: string;
@@ -613,6 +615,7 @@ function getLabelDetail(
     aliases: parseJsonArray(label.aliases),
     links: parseLinks(label.links),
     releaseCount: label.release_count,
+    listeners: label.listeners,
     filteredCount,
     offset: options.offset,
     limit: options.limit,
@@ -635,7 +638,7 @@ function getAlbumLabels(db: DatabaseSync | null, albumId: string): AlbumLabelEnt
          FROM label_releases lr
          JOIN labels l ON l.id = lr.label_id
          WHERE lr.album_id = ?
-         ORDER BY l.listeners DESC, l.name ASC
+         ORDER BY l.listeners DESC, l.name ASC, l.id ASC
          LIMIT 10`,
       )
       .all(albumId) as RawRow[];
@@ -934,26 +937,12 @@ function cacheControlForDoc(key: string): string {
 }
 
 function getDocByKey(db: DatabaseSync, key: string): DocRow | null {
-  const direct = db
-    .prepare("SELECT body, codec, etag FROM docs WHERE key = ?")
-    .get(key) as RawRow | undefined;
-  if (direct) {
-    const body = asBytes(direct.body);
-    if (body) {
-      return { body, codec: asNumber(direct.codec), etag: asString(direct.etag) };
-    }
-  }
-  const alias = db
-    .prepare("SELECT target FROM aliases WHERE alias = ?")
-    .get(key) as RawRow | undefined;
-  const target = asNullableString(alias?.target);
-  if (!target) return null;
-  const resolved = db
-    .prepare("SELECT body, codec, etag FROM docs WHERE key = ?")
-    .get(target) as RawRow | undefined;
-  const body = asBytes(resolved?.body);
-  if (!resolved || !body) return null;
-  return { body, codec: asNumber(resolved.codec), etag: asString(resolved.etag) };
+  const row = db
+    .prepare("SELECT key, body, codec, etag FROM docs WHERE key = coalesce((SELECT target FROM aliases WHERE alias = ?), ?)")
+    .get(key, key);
+  const body = asBytes(row?.body);
+  if (!row || !body) return null;
+  return { key: asString(row.key), body, codec: asNumber(row.codec), etag: asString(row.etag) };
 }
 
 function decodeDoc(row: DocRow, zdict: Buffer | null): Buffer {
@@ -1221,9 +1210,11 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         );
         return;
       }
-      const albumId = rawKey.startsWith("v1/album/") ? rawKey.slice("v1/album/".length) : "";
+      const albumId = doc.key.startsWith("v1/album/") ? doc.key.slice("v1/album/".length) : "";
       const albumLabels = albumId ? getAlbumLabels(stores.labels, albumId) : [];
-      const effectiveEtag = doc.etag ? (albumLabels.length > 0 ? `${doc.etag}-l` : doc.etag) : "";
+      const effectiveEtag = doc.etag && albumLabels.length
+        ? `${doc.etag}-${hash("sha256", JSON.stringify(albumLabels), "base64url")}`
+        : doc.etag;
       if (effectiveEtag && etagMatches(req.headers["if-none-match"], effectiveEtag)) {
         res.writeHead(304, {
           ETag: `"${effectiveEtag}"`,

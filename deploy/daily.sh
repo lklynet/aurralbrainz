@@ -18,8 +18,9 @@ STEP="init"
 on_exit() {
   rc=$?
   trap - EXIT
+  [ "${DRY_RUN:-0}" != "1" ] || exit "$rc"
   if [ "$rc" -eq 0 ]; then
-    "$PY" "$REPO/aurral_data/build.py" status ok "$START_TS" || true
+    "$PY" "$REPO/aurral_data/build.py" status ok "$START_TS"
   else
     "$PY" "$REPO/aurral_data/build.py" status error "$START_TS" "Step '$STEP' exited with code $rc" || true
   fi
@@ -27,54 +28,67 @@ on_exit() {
 }
 trap on_exit EXIT
 
-STEP="listenbrainz"
-for dump in $(curl -fsS -A aurral-data "$LB/" | grep -oE 'listenbrainz-dump-[0-9]+-[0-9]+-[0-9]+-incremental' | sort -u); do
-  [ -e "lb-incr/$dump.done" ] && continue
-  tar="lb-incr/$(echo "$dump" | sed 's/listenbrainz-dump/listenbrainz-spark-dump/').tar"
-  if [ ! -e "$tar" ]; then
-    curl -fsS -A aurral-data -o "$tar.part" "$LB/$dump/$(basename "$tar")"
-    mv "$tar.part" "$tar"
-  fi
-  "$PY" "$REPO/aurral_data/listenbrainz/reduce_tracks.py" "$DATA_DIR/lb" "$tar"
-  "$PY" "$REPO/aurral_data/listenbrainz/reduce_artists.py" "$LAB/reduced" "$tar"
-  rm -f "$tar"
-  touch "lb-incr/$dump.done"
-done
+prepare_build() {
+  STEP="listenbrainz"
+  listing=$(curl -fsS -A aurral-data "$LB/")
+  dumps=$(printf '%s\n' "$listing" | grep -oE 'listenbrainz-dump-[0-9]+-[0-9]+-[0-9]+-incremental' | sort -u)
+  [ -n "$dumps" ] || { echo 'No ListenBrainz incrementals found' >&2; exit 1; }
+  for dump in $dumps; do
+    [ -e "lb-incr/$dump.done" ] && continue
+    tar="lb-incr/$(echo "$dump" | sed 's/listenbrainz-dump/listenbrainz-spark-dump/').tar"
+    if [ ! -e "$tar" ]; then
+      curl -fsS -A aurral-data -o "$tar.part" "$LB/$dump/$(basename "$tar")"
+      mv "$tar.part" "$tar"
+    fi
+    "$PY" "$REPO/aurral_data/listenbrainz/reduce_tracks.py" "$DATA_DIR/lb" "$tar"
+    "$PY" "$REPO/aurral_data/listenbrainz/reduce_artists.py" "$LAB/reduced" "$tar"
+    rm -f "$tar"
+    touch "lb-incr/$dump.done"
+  done
 
-STEP="export"
-since=$(cat state/watermark)
-watermark=$("$PY" "$REPO/aurral_data/export.py" watermark)
-"$PY" "$REPO/aurral_data/export.py" artist since "$since" > exports/artists.jsonl
-"$PY" "$REPO/aurral_data/export.py" album since "$since" > exports/albums.jsonl
-"$PY" "$REPO/aurral_data/export.py" label since "$since" > exports/labels.jsonl
-STEP="ingest"
-"$PY" "$REPO/aurral_data/build.py" ingest exports/artists.jsonl exports/albums.jsonl exports/labels.jsonl
-STEP="wikidata_images"
-"$PY" "$REPO/aurral_data/wikidata_images.py"
-month=$(date -u +%Y-%m)
-month_num=$(date -u +%m | sed 's/^0//')
-quarter="$(date -u +%Y)-Q$(( (month_num - 1) / 3 + 1 ))"
-similar_ran=0
-if [ "$(cat state/similar-quarter 2>/dev/null)" != "$quarter" ]; then
-  STEP="similarity"
-  sh "$REPO/deploy/monthly.sh"
-  similar_ran=1
-fi
-if [ "$(cat state/stats-month 2>/dev/null)" != "$month" ] || [ "$similar_ran" -eq 1 ]; then
-  STEP="stats"
-  "$PY" "$REPO/aurral_data/build.py" stats "$LAB"
-  touch state/stats-publish-pending
-  echo "$month" > state/stats-month
-  if [ "$similar_ran" -eq 1 ]; then
-    echo "$quarter" > state/similar-quarter
+  STEP="export"
+  since=$(cat state/watermark)
+  watermark=$("$PY" "$REPO/aurral_data/export.py" watermark)
+  "$PY" "$REPO/aurral_data/export.py" artist since "$since" > exports/artists.jsonl
+  "$PY" "$REPO/aurral_data/export.py" album since "$since" > exports/albums.jsonl
+  "$PY" "$REPO/aurral_data/export.py" label since "$since" > exports/labels.jsonl
+  STEP="ingest"
+  "$PY" "$REPO/aurral_data/build.py" ingest exports/artists.jsonl exports/albums.jsonl exports/labels.jsonl
+  STEP="wikidata_images"
+  "$PY" "$REPO/aurral_data/wikidata_images.py"
+  month=$(date -u +%Y-%m)
+  month_num=$(date -u +%m | sed 's/^0//')
+  quarter="$(date -u +%Y)-Q$(( (month_num - 1) / 3 + 1 ))"
+  similar_ran=0
+  if [ "$(cat state/similar-quarter 2>/dev/null)" != "$quarter" ]; then
+    STEP="similarity"
+    sh "$REPO/deploy/monthly.sh"
+    similar_ran=1
   fi
+  if [ "$(cat state/stats-month 2>/dev/null)" != "$month" ] || [ "$similar_ran" -eq 1 ]; then
+    STEP="stats"
+    "$PY" "$REPO/aurral_data/build.py" stats "$LAB"
+    touch state/stats-publish-pending
+    echo "$month" > state/stats-month
+    if [ "$similar_ran" -eq 1 ]; then
+      echo "$quarter" > state/similar-quarter
+    fi
+  fi
+  STEP="catalog_artwork"
+  "$PY" "$REPO/aurral_data/catalog_artwork.py" --limit "${ARTWORK_LOOKUP_LIMIT:-10000}" --max-seconds "${ARTWORK_LOOKUP_SECONDS:-1800}"
+}
+
+if [ "${DRY_RUN:-0}" != "1" ]; then
+  if [ -z "${ORIGIN_SSH:-}${ORIGIN_LOCAL_DIR:-}" ]; then
+    echo "Configure ORIGIN_SSH or ORIGIN_LOCAL_DIR before publishing" >&2
+    exit 1
+  fi
+  prepare_build
 fi
 if [ -e state/stats-publish-pending ]; then
   export UPLOAD_LIMIT=${UPLOAD_LIMIT:-750000}
   export SEARCH_LIMIT=${SEARCH_LIMIT:-2500000}
 fi
-STEP="catalog_artwork"
-"$PY" "$REPO/aurral_data/catalog_artwork.py" --limit "${ARTWORK_LOOKUP_LIMIT:-10000}" --max-seconds "${ARTWORK_LOOKUP_SECONDS:-1800}"
 STEP="artists"
 "$PY" "$REPO/aurral_data/build.py" artists
 STEP="genres"
@@ -85,17 +99,14 @@ STEP="pool_stats"
 "$PY" "$REPO/aurral_data/build.py" pool-stats
 STEP="albums"
 "$PY" "$REPO/aurral_data/build.py" albums
-if [ -f "$DATA_DIR/.origin" ]; then
-  STEP="search_sync"
-  "$PY" "$REPO/aurral_data/search_sync.py" sync all
-fi
-if [ "${DRY_RUN:-0}" != "1" ]; then
-  rm -f state/stats-publish-pending
-fi
-echo "$watermark" > state/watermark
+STEP="search_sync"
+"$PY" "$REPO/aurral_data/search_sync.py" sync all
+STEP="ids"
+"$PY" "$REPO/aurral_data/ids.py" sync
+[ "${DRY_RUN:-0}" != "1" ] || exit 0
+
 STEP="backup"
 "$PY" "$REPO/aurral_data/build.py" backup
-if [ -f "$DATA_DIR/.origin" ]; then
-  STEP="ids"
-  "$PY" "$REPO/aurral_data/ids.py" sync
-fi
+echo "$watermark" > state/watermark.next
+mv state/watermark.next state/watermark
+rm -f state/stats-publish-pending

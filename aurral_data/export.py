@@ -102,16 +102,20 @@ async def ids_for(db: asyncpg.Pool, kind: str, mode: str, since: str | None) -> 
     else:
         return [line.strip() for line in sys.stdin if line.strip()]
     ids = {str(row["gid"]) for row in rows}
-    if kind == "album" and mode == "since":
-        from build import changed_album_classifications, connect, work
+    if kind in ("album", "label") and mode == "since":
+        from build import changed_album_classifications, connect, labels_missing_releases, work
 
         if (work / "build.duckdb").exists():
             with tempfile.TemporaryDirectory(dir=work) as directory:
-                snapshot = Path(directory) / "classifications.csv"
-                await db.copy_from_query(query("album_classifications"), output=snapshot, format="csv")
+                name, compare = (
+                    ("album_classifications", changed_album_classifications) if kind == "album"
+                    else ("label_release_pairs", labels_missing_releases)
+                )
+                snapshot = Path(directory) / f"{name}.csv"
+                await db.copy_from_query(query(name), output=snapshot, format="csv")
                 with connect() as con:
-                    changed = changed_album_classifications(con, snapshot)
-            print(f"found {len(changed - ids)} additional albums with changed classifications", file=sys.stderr)
+                    changed = compare(con, snapshot)
+            print(f"found {len(changed - ids)} additional {kind}s from {name}", file=sys.stderr)
             ids.update(changed)
     return sorted(ids)
 
