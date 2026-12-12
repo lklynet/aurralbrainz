@@ -9,7 +9,7 @@ from pathlib import Path
 
 import duckdb
 
-from songs import songs
+from songs import CLEAN_TYPES, MIX, PLAIN, songs
 
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
 work = Path(os.environ.get("WORK", root / "work"))
@@ -514,7 +514,13 @@ def tracks_query(min_listeners: int, con: duckdb.DuckDBPyConnection | None = Non
         LEFT JOIN dedup_core c ON c.id = t.artist
         {ra_join}
         WHERE t.listeners >= {min_listeners}
-        QUALIFY row_number() OVER (PARTITION BY t.recording ORDER BY t.listeners DESC) = 1
+        -- A recording credited to several artists (an album track that a compilation credits to
+        -- someone else) has one listener count, so the tie goes to the credit on the cleanest release.
+        QUALIFY row_number() OVER (
+            PARTITION BY t.recording
+            ORDER BY t.listeners DESC, {PLAIN} DESC, (s.type IN {CLEAN_TYPES} AND NOT {MIX}) DESC,
+                     s.type = 'Album' DESC, t.artist
+        ) = 1
     """
 
 
