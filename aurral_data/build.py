@@ -8,13 +8,13 @@ import sqlite3
 import sys
 import tempfile
 import time
-import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 import duckdb
 
-from genres import export as export_genres, genre_artists
+from genres import export as export_genres, genre_artists, genre_key
 from origin_sync import (
     CODEC_PLAIN,
     compress_doc,
@@ -25,7 +25,10 @@ from origin_sync import (
     write_docs_delta,
 )
 from songs import songs
-from playlist_pools import playlist_pools
+from playlist_pools import genre_pools
+from editorial import Catalog, genre_editions
+from themes import calendar_editions, crossovers, holiday_songs
+from timely import timely_editions
 
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
 work = Path(os.environ.get("WORK", root / "work"))
@@ -286,11 +289,6 @@ def album_cover(items: list[dict]) -> str | None:
 
 def bootleg_only(statuses: list[str]) -> bool:
     return bool(statuses) and all(status == "Bootleg" for status in statuses)
-
-
-def genre_key(name: str) -> str:
-    text = unicodedata.normalize("NFKD", name).lower()
-    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
 
 
 class Writer:
@@ -732,6 +730,8 @@ class Publisher:
             self.flush()
             for path, hashes in self.deltas:
                 self.push(path, hashes)
+            if os.environ.get("SKIP_STATE_UPDATE") != "1":
+                self.state.commit()
         finally:
             self.state.close()
             if self.seed_db is not None:
@@ -946,8 +946,26 @@ def publish_genres(publisher: Publisher) -> None:
         publisher.add(f"genre/{quote(key)}", {"name": genre, "artists": members})
         index.append({"key": key, "name": genre, "artists": len(members)})
     publisher.add("genres", {"genres": sorted(index, key=lambda g: g["name"].lower())})
-    for path, document in playlist_pools(con, ranked):
-        publisher.add(path, document)
+    today = datetime.now(timezone.utc).date()
+    pools = genre_pools(con, {
+        key: (name, [a for a in members if a["id"] not in PLACEHOLDER_ARTISTS])
+        for key, (name, members) in ranked.items()
+    })
+    for genre in pools.values():
+        publisher.add(f"playlist-pools/{genre.key}", {"artists": genre.artists})
+    images = {a["id"]: a["image"] for _, members in ranked.values() for a in members}
+    catalog = Catalog(publisher, today, images)
+    holidays = holiday_songs(con, today, PLACEHOLDER_ARTISTS) if pools else ()
+    for selections in (
+        genre_editions(pools, today),
+        crossovers(pools, today),
+        calendar_editions(pools, today, holidays),
+        timely_editions(con, pools, root / "lb" / "recent", today, PLACEHOLDER_ARTISTS),
+    ):
+        for edition in selections:
+            catalog.add(edition)
+    catalog.finish(pools)
+    log(f"playlists: {len(pools)} genres, {len(catalog.entries)} editions, {len(catalog.members)} featured artists")
     con.close()
     publisher.finish("genres")
     log(f"genres: {len(index)} written, {publisher.uploaded} uploads")

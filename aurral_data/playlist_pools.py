@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from dataclasses import dataclass
 from zlib import crc32
 
 import duckdb
@@ -7,6 +7,7 @@ import duckdb
 PLAYLIST_SIZE = 30
 TRACKS_PER_ARTIST = 8
 RELATED_GENRES = 4
+SEASONAL_TAGS = {"christmas", "christmas-music", "holiday", "holiday-music", "halloween"}
 
 
 def ranked_tracks(con: duckdb.DuckDBPyConnection, artists: set[str]) -> dict[str, dict]:
@@ -15,7 +16,7 @@ def ranked_tracks(con: duckdb.DuckDBPyConnection, artists: set[str]) -> dict[str
     cursor = con.execute("""
         WITH selected AS (
             SELECT artist, from_json(tracks, '[{"recordingId":"VARCHAR","title":"VARCHAR",
-                    "albumId":"UUID","durationMs":"BIGINT"}]') AS songs
+                    "albumId":"UUID","durationMs":"BIGINT","listeners":"BIGINT"}]') AS songs
             FROM piece_tracks WHERE artist IN (SELECT unnest(?::UUID[]))
         ), ranked AS (
             SELECT artist, unnest(songs) AS track, generate_subscripts(songs, 1) AS rank FROM selected
@@ -23,13 +24,13 @@ def ranked_tracks(con: duckdb.DuckDBPyConnection, artists: set[str]) -> dict[str
             SELECT artist, rank, struct_pack(
                 recordingId := track.recordingId, title := track.title, durationMs := track.durationMs,
                 albumId := s.rg::VARCHAR, albumTitle := s.title, cover := s.cover,
-                year := try_cast(left(s.firstReleaseDate, 4) AS INTEGER)
+                year := try_cast(left(s.firstReleaseDate, 4) AS INTEGER), listeners := coalesce(track.listeners, 0)
             ) AS song
             FROM ranked JOIN summaries s ON s.rg = track.albumId
             WHERE NOT s.bootlegOnly AND s.type IN ('Album', 'EP', 'Single') AND len(s.secondaryTypes) = 0
               AND (len(s.releaseStatuses) = 0 OR list_contains(s.releaseStatuses, 'Official'))
               AND (s.firstReleaseDate IS NULL OR s.firstReleaseDate <= current_date::VARCHAR)
-              AND length(trim(s.title)) > 0 AND track.recordingId IS NOT NULL
+              AND length(trim(s.title)) > 0 AND track.recordingId IS NOT NULL AND length(trim(track.title)) > 0
               AND (track.durationMs IS NULL OR track.durationMs >= 60000)
         ), spread AS (
             SELECT artist, rank, song,
@@ -73,15 +74,24 @@ def editions(key: str, artists: list[dict], images: dict[str, str]) -> list[dict
     return result
 
 
-def playlist_pools(
-    con: duckdb.DuckDBPyConnection, genres: dict[str, tuple[str, list[dict]]]
-) -> Iterator[tuple[str, dict]]:
-    candidates = {key: entry for key, entry in genres.items() if len(entry[1]) >= PLAYLIST_SIZE}
+@dataclass
+class Genre:
+    key: str
+    name: str
+    artists: list[dict]
+    editions: list[dict]
+    related: list[str]
+    popularity: int
+
+    def summary(self) -> dict:
+        return {"key": self.key, "name": self.name, "artists": len(self.artists), "related": self.related}
+
+
+def genre_pools(con: duckdb.DuckDBPyConnection, genres: dict[str, tuple[str, list[dict]]]) -> dict[str, Genre]:
+    candidates = {key: entry for key, entry in genres.items() if key not in SEASONAL_TAGS and len(entry[1]) >= PLAYLIST_SIZE}
     songs = ranked_tracks(con, {artist["id"] for _, members in candidates.values() for artist in members})
     artist_genres = defaultdict(set)
-    members_by_key = {}
-    popularity = {}
-    index = []
+    pools = {}
     for key, (name, members) in sorted(candidates.items()):
         artists = [{"id": a["id"], "name": a["name"], **songs[a["id"]]}
                    for a in members if a["id"] in songs and a["name"]]
@@ -89,19 +99,12 @@ def playlist_pools(
             continue
         for artist in artists:
             artist_genres[artist["id"]].add(key)
-        members_by_key[key] = {artist["id"] for artist in artists}
-        popularity[key] = sum(a["listeners"] or 0 for a in members if a["id"] in songs)
-        index.append({
-            "key": key, "name": name, "artists": len(artists),
-            "editions": editions(key, artists, {a["id"]: a["image"] for a in members}),
-        })
-        yield f"playlist-pools/{key}", {"artists": artists}
-
-    for genre in index:
-        key = genre["key"]
-        members = members_by_key[key]
-        overlap = Counter(other for artist in members for other in artist_genres[artist] if other != key)
+        popularity = sum(a["listeners"] or 0 for a in members if a["id"] in songs)
+        choices = editions(key, artists, {a["id"]: a["image"] for a in members})
+        pools[key] = Genre(key, name, artists, choices, [], popularity)
+    for key, genre in pools.items():
+        overlap = Counter(other for a in genre.artists for other in artist_genres[a["id"]] if other != key)
         related = [other for other, count in overlap.items() if count >= 3]
-        related.sort(key=lambda other: (-overlap[other] / (len(members) + len(members_by_key[other])), other))
-        genre["related"] = related[:RELATED_GENRES]
-    yield "playlist-pools", {"genres": sorted(index, key=lambda g: (-popularity[g["key"]], g["key"]))}
+        related.sort(key=lambda other: (-overlap[other] / (len(genre.artists) + len(pools[other].artists)), other))
+        genre.related = related[:RELATED_GENRES]
+    return dict(sorted(pools.items(), key=lambda item: (-item[1].popularity, item[0])))

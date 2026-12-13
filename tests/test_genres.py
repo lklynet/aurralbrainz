@@ -150,6 +150,9 @@ class GenresTest(unittest.TestCase):
         spec = ", ".join(f'"{column}" {kind}' for column, kind in build.SCHEMAS["summaries"][1].items())
         self.con.execute(f"CREATE OR REPLACE TABLE summaries ({spec})")
         self.con.execute("CREATE OR REPLACE TABLE piece_tracks (artist UUID, tracks JSON)")
+        spec = ", ".join(f'"{column}" {kind}' for column, kind in build.SCHEMAS["recordings"][1].items())
+        self.con.execute(f"CREATE OR REPLACE TABLE recordings ({spec})")
+        self.con.execute("CREATE OR REPLACE TABLE recording_stats (recording UUID, listeners BIGINT)")
         self.con.execute("UPDATE core SET genres = ['Jazz']")
         for n, date, secondary, bootleg in [
             (1, "1962", [], False), (2, "1971-02-05", [], False), (3, "1960", ["Live"], False),
@@ -175,13 +178,23 @@ class GenresTest(unittest.TestCase):
         samples = {row["key"]: row["doc"] for row in
                    map(json.loads, (Path(SCRATCH.name) / "sample.jsonl").read_text().splitlines())}
         self.assertNotIn("v1/playlist-pools/blues", samples)
-        jazz = samples["v1/playlist-pools"]["genres"][0]
-        editions = jazz.pop("editions")
-        self.assertEqual(jazz, {"key": "jazz", "name": "Jazz", "artists": 30, "related": ["soul-jazz"]})
-        self.assertEqual([e["kind"] for e in editions], ["essentials", "deep-cuts", 1970, 1960])
+        index = samples["v1/playlists"]
+        self.assertEqual(index["genres"][0], {"key": "jazz", "name": "Jazz", "artists": 30, "related": ["soul-jazz"]})
+        editions = [entry for entry in index["playlists"] if entry["genres"] == ["jazz"]]
+        self.assertEqual({e["id"] for e in editions}, {"essentials-jazz","deep-cuts-jazz","1970s-jazz","1960s-jazz"})
         self.assertEqual(len({e["image"] for e in editions}), 4)
         for edition in editions:
-            self.assertEqual(edition["image"], f"https://img/{UUID(edition['artistId']).int}.jpg")
+            doc = samples[f"v1/playlists/{edition['id']}/{edition['version'][0]}"]
+            self.assertEqual(doc["version"], edition["version"])
+            self.assertEqual(len({t["artistId"] for t in doc["tracks"]}), 30)
+            self.assertEqual(len({t["recordingId"] for t in doc["tracks"]}), 30)
+            self.assertIn(edition["image"], {f"https://img/{UUID(t['artistId']).int}.jpg" for t in doc["tracks"]})
+            if decade := edition.get("decade"):
+                self.assertTrue(all(decade <= t["year"] < decade + 10 for t in doc["tracks"]))
+            for track in doc["tracks"]:
+                artist = track["artistId"]
+                self.assertEqual(samples["v1/playlist-artists/00"]["artists"][artist][edition["id"]], edition["version"])
+        self.assertNotIn(artist_id(31), samples["v1/playlist-artists/00"]["artists"])
         artists = samples["v1/playlist-pools/jazz"]["artists"]
         self.assertEqual(len(artists), 30)
         self.assertEqual([t["title"] for t in artists[-1]["tracks"]],
