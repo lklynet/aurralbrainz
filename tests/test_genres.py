@@ -139,6 +139,58 @@ class GenresTest(unittest.TestCase):
         )
         self.assertEqual(ranked["Punk"], ["Small Subgenre", "Local Punk", "Stray Band"])
 
+    def test_playlist_editions_require_distinct_artists_with_eligible_songs(self):
+        paths = seed(
+            self.con, self.folder,
+            [(n, f"Artist {n}", 1000 - n) for n in range(1, 34)],
+            [(n, "Jazz", 10) for n in range(1, 34)]
+            + [(n, "Soul Jazz", 10) for n in range(1, 31)]
+            + [(n, "Blues", 10) for n in range(2, 32)],
+        )
+        spec = ", ".join(f'"{column}" {kind}' for column, kind in build.SCHEMAS["summaries"][1].items())
+        self.con.execute(f"CREATE OR REPLACE TABLE summaries ({spec})")
+        self.con.execute("CREATE OR REPLACE TABLE piece_tracks (artist UUID, tracks JSON)")
+        self.con.execute("UPDATE core SET genres = ['Jazz']")
+        for n, date, secondary, bootleg in [
+            (1, "1962", [], False), (2, "1971-02-05", [], False), (3, "1960", ["Live"], False),
+            (4, "1963", [], True), (5, "9999", [], False),
+        ]:
+            self.con.execute("""
+                INSERT INTO summaries (rg, title, type, secondaryTypes, releaseStatuses, firstReleaseDate, bootlegOnly)
+                VALUES (?, 'Record', 'Album', ?, ['Official'], ?, ?)
+            """, [artist_id(n), secondary, date, bootleg])
+        for n in range(1, 34):
+            albums = [1, 2, 1] if n < 30 else [1] * 8 + [2, 1] if n == 30 else [n - 28]
+            self.con.execute("INSERT INTO piece_tracks VALUES (?, ?)", [artist_id(n), json.dumps([
+                {"recordingId": artist_id(n * 10 + i), "title": f"Track {i}", "albumId": artist_id(album),
+                 "durationMs": 140000} for i, album in enumerate(albums)
+            ])])
+        self.con.close()
+
+        async def fake_export(_folder: Path):
+            return paths
+
+        with mock.patch.object(build, "export_genres", fake_export):
+            build.publish_genres(build.Publisher(dry_run=True))
+        samples = {row["key"]: row["doc"] for row in
+                   map(json.loads, (Path(SCRATCH.name) / "sample.jsonl").read_text().splitlines())}
+        self.assertNotIn("v1/playlist-pools/blues", samples)
+        jazz = samples["v1/playlist-pools"]["genres"][0]
+        editions = jazz.pop("editions")
+        self.assertEqual(jazz, {"key": "jazz", "name": "Jazz", "artists": 30, "related": ["soul-jazz"]})
+        self.assertEqual([e["kind"] for e in editions], ["essentials", "deep-cuts", 1970, 1960])
+        self.assertEqual(len({e["image"] for e in editions}), 4)
+        for edition in editions:
+            self.assertEqual(edition["image"], f"https://img/{UUID(edition['artistId']).int}.jpg")
+        artists = samples["v1/playlist-pools/jazz"]["artists"]
+        self.assertEqual(len(artists), 30)
+        self.assertEqual([t["title"] for t in artists[-1]["tracks"]],
+                         [f"Track {n}" for n in [0, 1, 4, 5, 6, 7, 8, 9]])
+        self.assertEqual(artists[0]["name"], "Artist 1")
+        self.assertEqual(artists[0]["genres"], ["Jazz"])
+        self.assertEqual([t["year"] for t in artists[0]["tracks"]], [1962, 1971, 1962])
+        self.assertEqual(artists[0]["tracks"][1]["recordingId"], artist_id(11))
+
     def test_publish_genres_writes_ranked_genre_and_index(self):
         counts_path, subgenres_path = seed(
             self.con,

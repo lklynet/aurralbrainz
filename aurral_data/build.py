@@ -25,6 +25,7 @@ from origin_sync import (
     write_docs_delta,
 )
 from songs import songs
+from playlist_pools import playlist_pools
 
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
 work = Path(os.environ.get("WORK", root / "work"))
@@ -934,16 +935,20 @@ def publish_genres(publisher: Publisher) -> None:
     counts_path, subgenres_path = asyncio.run(export_genres(work / "genres"))
     con = connect()
     rows = genre_artists(con, counts_path, subgenres_path, GENRE_ARTISTS_LIMIT)
-    con.close()
     index = []
-    for genre, artists in rows:
+    ranked = {}
+    for genre, artists in sorted(rows):
         key = genre_key(genre)
-        if not key:
+        if not key or key in ranked:
             continue
         members = json.loads(artists)
+        ranked[key] = (genre, members)
         publisher.add(f"genre/{quote(key)}", {"name": genre, "artists": members})
         index.append({"key": key, "name": genre, "artists": len(members)})
     publisher.add("genres", {"genres": sorted(index, key=lambda g: g["name"].lower())})
+    for path, document in playlist_pools(con, ranked):
+        publisher.add(path, document)
+    con.close()
     publisher.finish("genres")
     log(f"genres: {len(index)} written, {publisher.uploaded} uploads")
 

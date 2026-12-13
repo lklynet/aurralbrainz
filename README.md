@@ -22,6 +22,8 @@ The origin server in `origin/server.ts` serves dictionary-compressed JSON docume
 | `v1/label/<mbid>` | Record label profile, redirects, and paginated release catalog (`limit`, `offset`, `type`, `sort`) |
 | `v1/genre/<slug>` | Top 200 artists in the genre by tag fit and listeners |
 | `v1/genres` | Genre index |
+| `v1/playlist-pools` | Genres with enough distinct artists for a 30-track playlist, eligible decades, deep cuts and related genres |
+| `v1/playlist-pools/<slug>` | Ranked artists with up to eight canonical tracks each, including recording and release group IDs, artwork and first release year |
 | `v1/fresh-releases` | Albums, EPs and singles first released in the last 90 days or the next 90, newest first |
 | `v1/pool-stats` | Listener-weighted ListenBrainz pool baselines: artist popularity buckets & percentiles, genre shares, and release-decade shares |
 | `v1/search?q=` | Unified search across artists, albums, tracks, and labels |
