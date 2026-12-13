@@ -94,8 +94,9 @@ def crossovers(pools: dict[str, Genre], today: date) -> Iterator[Edition]:
         yield Edition(slug, name or " + ".join(pools[k].name for k in keys), "blend", list(keys), tracks)
 
 
-def most_heard(songs: Iterable[dict]) -> list[dict]:
-    return unique_tracks(sorted(songs, key=lambda t: (-t["listeners"], t["recordingId"])))
+def most_heard(songs: Iterable[dict], *, distinct_titles: bool = False) -> list[dict]:
+    ranked = sorted(songs, key=lambda t: (-t["listeners"], t["recordingId"]))
+    return unique_tracks(ranked, distinct_titles=distinct_titles)
 
 
 def holiday_songs(con: duckdb.DuckDBPyConnection, today: date, excluded: set[str]) -> Iterator[dict]:
@@ -175,7 +176,7 @@ def calendar_editions(pools: dict[str, Genre], today: date, holidays: Iterable[d
                 name = (f"Christmas {pools[genre].name}" if key == "christmas"
                         else f"{pools[genre].name} {name}")
             slug = f"season-{key}" + (f"-{genre}" if genre else "")
-            chosen = most_heard(songs)
+            chosen = most_heard(songs, distinct_titles=True)
             ids = {song["recordingId"] for song in chosen}
             if len(chosen) == PLAYLIST_SIZE and all(len(ids & before) <= PLAYLIST_SIZE * .7 for before in seen):
                 seen.append(ids)

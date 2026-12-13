@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator
@@ -25,12 +26,18 @@ def credit(artist: dict, track: dict) -> dict:
     return {"artistId": artist["id"], "artistName": artist["name"], "genres": artist["genres"], **track}
 
 
-def unique_tracks(ranked) -> list[dict]:
-    artists, recordings = set(), set()
+def unique_tracks(ranked, *, distinct_titles: bool = False) -> list[dict]:
+    artists, recordings, titles = set(), set(), set()
     result = []
     for track in ranked:
         if track["artistId"] in artists or track["recordingId"] in recordings:
             continue
+        if distinct_titles:
+            name = re.split(r"\s+(?:[(\[]|[-–] )", track["title"].strip(), maxsplit=1)[0]
+            key = re.sub(r"[\W_]+", "", name.casefold())
+            if key in titles:
+                continue
+            titles.add(key)
         artists.add(track["artistId"])
         recordings.add(track["recordingId"])
         result.append(track)

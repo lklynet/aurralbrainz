@@ -179,22 +179,27 @@ class EditionTest(unittest.TestCase):
                                         for key in blends[0].genres), 2)
 
     def test_calendar_selects_by_recording_and_freezes_last_annual_edition(self):
-        artists = [artist(i, 2026, "Silent Night") for i in range(30)] + [artist(30, 2026)]
+        artists = [artist(i, 2026, f"Christmas Song {i}") for i in range(29)]
+        artists += [artist(30), artist(31, title="Silent Night (Remastered)"), artist(32, title="Silent Night")]
+        artists += [artist(40 + i, title=f"New Year's Eve {i}") for i in range(30)]
         artists += [artist(100 + i, 2001) for i in range(30)]
         pools = {"pop": genre("pop", artists)}
         november = list(calendar_editions(pools, date(2026, 11, 1)))
         self.assertNotIn("best-2026", [e.id for e in november])
         editions = list(calendar_editions(pools, FRIDAY))
         tracklists = {e.id: e.tracks for e in editions}
-        self.assertTrue(all(t["title"] == "Silent Night" for t in tracklists["season-christmas"]))
+        self.assertEqual({t["title"] for t in tracklists["season-christmas"]},
+                         {"Silent Night"} | {f"Christmas Song {i}" for i in range(29)})
         self.assertEqual({t["year"] for t in tracklists["era-y2k"]}, {2001})
         december = self.publish(FRIDAY, *editions)
         self.assertTrue(december["season-christmas"]["spotlight"])
+        self.assertNotIn("spotlight", december["season-new-year"])
         self.assertTrue(december["best-2026"]["spotlight"])
         artists.append(artist(999, 2026, "New Year"))
         jan = date(2027, 1, 1)
         january = self.publish(jan, *calendar_editions(pools, jan))
         self.assertNotIn("spotlight", january["season-christmas"])
+        self.assertTrue(january["season-new-year"]["spotlight"])
         self.assertEqual(december["best-2026"], january["best-2026"])
         later = self.publish(date(2029, 2, 1))
         self.assertNotIn("spotlight", later["best-2026"])

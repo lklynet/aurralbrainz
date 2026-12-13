@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -965,7 +966,9 @@ def publish_genres(publisher: Publisher) -> None:
         for edition in selections:
             catalog.add(edition)
     catalog.finish(pools)
-    log(f"playlists: {len(pools)} genres, {len(catalog.entries)} editions, {len(catalog.members)} featured artists")
+    kinds = Counter(entry["kind"] for entry in catalog.entries.values())
+    breakdown = ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items()))
+    log(f"playlists: {len(pools)} genres, {len(catalog.entries)} editions ({breakdown}), {len(catalog.members)} featured artists")
     con.close()
     publisher.finish("genres")
     log(f"genres: {len(index)} written, {publisher.uploaded} uploads")
