@@ -74,16 +74,21 @@ def timely_editions(con: duckdb.DuckDBPyConnection, pools: dict[str, Genre], fol
     while batch := cursor.fetchmany(1000):
         for kind, image, track in batch:
             keys = {genre_key(tag) for tag in track["genres"]} & pools.keys()
+            limit = PLAYLIST_SIZE * len(CHARTS) if kind == "rising" else PLAYLIST_SIZE
             for key in ("", *keys):
                 songs = groups[kind, key]
-                if len(songs) < PLAYLIST_SIZE:
+                if len(songs) < limit:
                     songs.append(track)
                     if image:
                         images[track["artistId"]] = image
     seen = defaultdict(list)
     for kind, (global_name, label) in CHARTS.items():
         for key in ("", *pools):
-            songs = unique_tracks(groups.get((kind, key), []))
+            ranked = groups.get((kind, key), [])
+            if kind == "rising" and ranked:
+                headliners = set().union(*seen[key])
+                ranked.sort(key=lambda track: track["recordingId"] in headliners)
+            songs = unique_tracks(ranked)
             if len(songs) < PLAYLIST_SIZE:
                 continue
             ids = {song["recordingId"] for song in songs}

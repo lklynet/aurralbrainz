@@ -87,7 +87,7 @@ class TimelyTest(unittest.TestCase):
             COPY (
                 SELECT DATE '2026-12-11' - d::INT AS day, mb(i) AS recording, u AS user_id
                 FROM range(15) d(d), range(12) u(u), range(31, 91) t(i)
-                WHERE i <= 60 OR u < IF(d <= 7, 5, 1)
+                WHERE u < IF(i <= 60, IF(d <= 7, 12, 5), IF(d <= 7, 5, 1))
             ) TO ? (FORMAT parquet)
         """, [str(self.recent / "full.parquet")])
         picks = charts()
