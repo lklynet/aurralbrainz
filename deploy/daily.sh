@@ -111,6 +111,15 @@ echo "$watermark" > state/watermark.next
 mv state/watermark.next state/watermark
 rm -f state/stats-publish-pending
 
+if [ "$(cat state/related-month 2>/dev/null)" != "$month" ]; then
+  STEP="related"
+  if "$PY" "$REPO/aurral_data/related.py" sync; then
+    echo "$month" > state/related-month
+  else
+    echo "Keeping the previous related recordings until the next run" >&2
+  fi
+fi
+
 if [ -n "${TICKETMASTER_API_KEY:-}" ]; then
   STEP="shows"
   "$PY" "$REPO/aurral_data/shows.py" || echo "Keeping the previous concert snapshot" >&2

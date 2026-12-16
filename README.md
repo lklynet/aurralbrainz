@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-AurralBrainz is the metadata server behind [Aurral](https://github.com/lklynet/aurral). Every Aurral install reads artist pages, album details, record labels, similar artists, top tracks, genres, fresh releases, and catalog search from it at `data.aurral.org`. That's why Aurral works out of the box with no API keys and without every install hitting MusicBrainz.
+AurralBrainz is the metadata server behind [Aurral](https://github.com/lklynet/aurral). Every Aurral install reads artist pages, album details, record labels, similar artists, related recordings, top tracks, genres, fresh releases, and catalog search from it at `data.aurral.org`. That's why Aurral works out of the box with no API keys and without every install hitting MusicBrainz.
 
 It's built from open [MetaBrainz](https://metabrainz.org) data: [MusicBrainz](https://musicbrainz.org) for the catalog, [ListenBrainz](https://listenbrainz.org) for popularity and similar artists, and the [Cover Art Archive](https://coverartarchive.org) for covers. A daily build turns that data into SQLite databases (`docs.sqlite` plus FTS5 indexes for artists, albums, tracks, and labels) and streams incremental deltas over SSH to a lightweight Node origin (`origin/`) behind Cloudflare CDN.
 
@@ -18,6 +18,7 @@ The origin server in `origin/server.ts` serves dictionary-compressed JSON docume
 | Path | Contents |
 |---|---|
 | `v1/artist/<mbid>` | Profile, albums (bootleg-only albums left out), appears-on (100), top tracks (20), similar artists (30) with their genres, listeners |
+| `v1/recording/<mbid>/similar` | Up to 30 ranked tracks for a recording MBID. Each entry in `tracks` has the track search fields, artist genres and a score between 0 and 1. A recording without matches returns an empty list. |
 | `v1/album/<mbid>` | Release group with every release and track, per-track artist credits and popular flags, album listeners, and record labels |
 | `v1/label/<mbid>` | Record label profile, redirects, and paginated release catalog (`limit`, `offset`, `type`, `sort`) |
 | `v1/genre/<slug>` | Top 200 artists in the genre by tag fit and listeners |
@@ -42,8 +43,9 @@ Merged MBIDs resolve via alias/redirect tables so old IDs keep working. Non-Lati
 2. **Export.** `aurral_data/export.py` reads artists, release groups, and labels from the mirror as JSON lines (`all`, `since <ISO time>`, or IDs on stdin). Incremental exports also compare album classifications and label memberships with the mirror to catch corrections and removed links that timestamps alone can miss.
 3. **ListenBrainz.** `listenbrainz/reduce_artists.py` and `reduce_tracks.py` reduce one full dump, then each daily incremental, to per-user artist, recording, and release counts. The builder also keeps 28 days of local recording activity for the weekly listener comparison. Listener identifiers never go to the origin.
 4. **Similar artists.** `similarity/mb_features.sql` exports MusicBrainz relationships, `top_users.py` keeps each user's top 1,000 artists, and `similarity/build.py` scores candidates with the LightGBM model in `similarity/model` and writes `similar.parquet`.
-5. **Build & publish.** `aurral_data/build.py` maintains a DuckDB store (`build.duckdb`), ingests exports, enriches artist photos/covers (`wikidata_images.py`, `catalog_artwork.py`), and streams changed documents as gzipped SQLite deltas to the origin (`origin/apply.ts`).
-6. **Search, labels, and IDs.** `search_index.py` builds the initial SQLite indexes (`artists.sqlite`, `albums.sqlite`, `tracks.sqlite`, `labels.sqlite`), `search_sync.py` pushes daily incremental deltas to the origin, and `ids.py` syncs the ISRC/Deezer lookup table inside `tracks.sqlite`.
+5. **Related recordings.** Once a month, `related.py` keeps each listener’s top 300 recordings with at least three plays. It scores searchable recordings with at least three shared listeners by cosine similarity of log-weighted plays, discounted by `shared / (shared + 10)`. It keeps at most two tracks per artist. The origin replaces the ranked IDs and scores in `tracks.sqlite` in one transaction, then looks up current track and artist details at request time. A failed refresh leaves the previous snapshot available and retries on the next daily run.
+6. **Build & publish.** `aurral_data/build.py` maintains a DuckDB store (`build.duckdb`), ingests exports, enriches artist photos/covers (`wikidata_images.py`, `catalog_artwork.py`), and streams changed documents as gzipped SQLite deltas to the origin (`origin/apply.ts`).
+7. **Search, labels, and IDs.** `search_index.py` builds the initial SQLite indexes (`artists.sqlite`, `albums.sqlite`, `tracks.sqlite`, `labels.sqlite`), `search_sync.py` pushes daily incremental deltas to the origin, and `ids.py` syncs the ISRC/Deezer lookup table inside `tracks.sqlite`.
 
 The genre step publishes editions before publishing their directory. Three rotating slots let readers finish a previous edition while bounding origin storage. Weekly playlists turn over on Friday UTC, current hits daily and seasonal selections monthly. Past year-end editions stay in the archive. Publication state lives in the existing `published.db` backup. The Now and Rising charts wait for two full, consecutive weeks of activity and stop publishing if the data goes stale. Release playlists use first release dates and work without that history.
 
@@ -76,7 +78,7 @@ export REPO=/opt/aurral-data PY=/opt/aurral-data-venv/bin/python DATA_DIR=/srv/a
 apt install libgomp1 postgresql-client
 git clone https://github.com/lklynet/aurralbrainz.git $REPO
 python3 -m venv /opt/aurral-data-venv
-$PY -m pip install asyncpg duckdb lightgbm numpy pandas
+$PY -m pip install asyncpg duckdb lightgbm numpy scipy pandas
 mkdir -p $DATA_DIR $WORK $LAB
 ```
 
@@ -119,6 +121,8 @@ Then export the whole catalog from the mirror and load it into DuckDB (takes hou
 ```sh
 sh $REPO/deploy/seed.sh
 ```
+
+The related recording build uses temporary disk space under `WORK` for listener partitions and DuckDB spill files. For an existing origin, update both `origin/server.ts` and `origin/apply.ts` and install SciPy on the builder. The next daily run publishes the first snapshot automatically.
 
 ### 4. Start the origin server
 

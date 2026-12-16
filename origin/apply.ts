@@ -8,7 +8,7 @@ import { createGunzip } from "node:zlib";
 const DEFAULT_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 const BATCH_SIZE = 2000;
 
-export type ApplyMode = "docs" | "artists" | "albums" | "tracks" | "labels" | "ids" | "shows";
+export type ApplyMode = "docs" | "artists" | "albums" | "tracks" | "labels" | "ids" | "related" | "shows";
 
 const SEARCH_TABLES = {
   artists: {
@@ -329,6 +329,28 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
     }
   }
 
+  if (mode === "related") {
+    const db = openWritable(join(dataDir, "tracks.sqlite"));
+    try {
+      db.prepare("ATTACH DATABASE ? AS delta").run(deltaPath);
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS main.related (
+          recording BLOB PRIMARY KEY CHECK(length(recording) = 16),
+          matches BLOB NOT NULL CHECK(length(matches) BETWEEN 18 AND 540 AND length(matches) % 18 = 0)
+        ) WITHOUT ROWID;
+        DELETE FROM main.related;
+        INSERT INTO main.related SELECT recording, matches FROM delta.related;
+      `);
+      const upserts = Number(db.prepare("SELECT changes() AS n").get()?.n);
+      if (!upserts) throw new Error("Empty related recording snapshot");
+      db.exec("COMMIT");
+      return { mode, upserts };
+    } finally {
+      db.close();
+    }
+  }
+
   if (mode === "ids") {
     const db = openWritable(join(dataDir, "tracks.sqlite"));
     try {
@@ -503,8 +525,8 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
 
 async function main() {
   const mode = process.argv[2] as ApplyMode | undefined;
-  if (!mode || !["docs", "artists", "albums", "tracks", "labels", "ids", "shows"].includes(mode)) {
-    throw new Error("Usage: node apply.ts <docs|artists|albums|tracks|labels|ids|shows> [--gzip] [delta-file]");
+  if (!mode || !["docs", "artists", "albums", "tracks", "labels", "ids", "related", "shows"].includes(mode)) {
+    throw new Error("Usage: node apply.ts <docs|artists|albums|tracks|labels|ids|related|shows> [--gzip] [delta-file]");
   }
   const dataDir = process.env.DATA_DIR ?? "/data";
   const minFreeBytes = Number.parseInt(process.env.MIN_FREE_BYTES ?? String(DEFAULT_MIN_FREE_BYTES), 10);
