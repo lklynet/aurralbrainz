@@ -806,6 +806,20 @@ function searchAlbums(db: DatabaseSync, query: string, limit: number, artist = "
     .map((entry) => entry.item);
 }
 
+function trackItem(row: TrackRow): SearchTrack {
+  return {
+    recordingId: row.id,
+    title: row.title,
+    artistId: row.artist_id,
+    artistName: row.artist_name,
+    albumId: row.album_id,
+    albumTitle: row.album_title,
+    cover: row.cover,
+    durationMs: row.duration_ms,
+    listeners: row.listeners,
+  };
+}
+
 function searchTracks(db: DatabaseSync, query: string, limit: number, artist = ""): SearchTrack[] {
   const queryKey = foldKey(query);
   if (!queryKey) return [];
@@ -861,17 +875,7 @@ function searchTracks(db: DatabaseSync, query: string, limit: number, artist = "
   return [...seen.values()]
     .map((row) => ({
       score: scoreTrack(row, queryKey, tokens, artistTokens),
-      item: {
-        recordingId: row.id,
-        title: row.title,
-        artistId: row.artist_id,
-        artistName: row.artist_name,
-        albumId: row.album_id,
-        albumTitle: row.album_title,
-        cover: row.cover,
-        durationMs: row.duration_ms,
-        listeners: row.listeners,
-      } satisfies SearchTrack,
+      item: trackItem(row),
     }))
     .sort((left, right) => right.score - left.score || right.item.listeners - left.item.listeners)
     .slice(0, limit)
@@ -909,6 +913,35 @@ function toLegacyAlbum(album: SearchAlbum) {
 
 const toUuid = (hex: string) =>
   hex ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") : null;
+
+function relatedTracks(stores: Stores, recording: string) {
+  const key = Buffer.from(recording.replaceAll("-", ""), "hex");
+  const row = stores.tracks.prepare("SELECT matches FROM related WHERE recording = ?").get(key);
+  const bytes = asBytes(row?.matches);
+  if (!bytes) return [];
+  const matches = Buffer.from(bytes);
+  const ids: string[] = [];
+  const scores = new Map<string, number>();
+  for (let offset = 0; offset < matches.length; offset += 18) {
+    const id = toUuid(matches.toString("hex", offset, offset + 16));
+    if (!id) continue;
+    ids.push(id);
+    scores.set(id, matches.readUInt16BE(offset + 16) / 65535);
+  }
+  const tracks = stores.tracks.prepare(
+    "SELECT t.* FROM json_each(?) m JOIN tracks t ON t.id = m.value ORDER BY m.key",
+  ).all(JSON.stringify(ids)).map(toTrackRow);
+  const genres = new Map(stores.artists.prepare(
+    "SELECT id, genres FROM artists WHERE id IN (SELECT value FROM json_each(?))",
+  ).all(JSON.stringify(tracks.map((track) => track.artist_id))).map((artist) =>
+    [asString(artist.id), parseJsonArray(asString(artist.genres))] as const
+  ));
+  return tracks.map((track) => ({
+    ...trackItem(track),
+    genres: genres.get(track.artist_id ?? "") ?? [],
+    score: scores.get(track.id),
+  }));
+}
 
 function lookupIds(db: DatabaseSync, keys: string[]) {
   const rows = db
@@ -1131,6 +1164,20 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         `SELECT body FROM shows ${query.sql} AND updated >= unixepoch('now', '-3 days')`,
       ).all(...query.args);
       sendBuffer(req, res, 200, Buffer.from(`{"shows":[${rows.map((row) => row.body).join(",")}]}`), "public, max-age=3600");
+      return;
+    }
+
+    const related = /^\/v1\/recording\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/similar$/i.exec(path);
+    if (related) {
+      if (!limiter.allow(`related:${clientIp(req)}`)) {
+        sendJson(req, res, 429, { error: "Too many requests" }, "no-store", { "Retry-After": "60" });
+        return;
+      }
+      if (!stores.tracks.prepare("SELECT 1 FROM sqlite_master WHERE name = 'related'").get()) {
+        sendJson(req, res, 404, { error: "Related recordings unavailable" }, "no-store");
+        return;
+      }
+      sendJson(req, res, 200, { tracks: relatedTracks(stores, related[1]) }, DOC_CACHE_CONTROL);
       return;
     }
 

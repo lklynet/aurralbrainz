@@ -563,3 +563,37 @@ it("serves complete concert snapshots by artist or region, including across the 
   applyDeltaFile(dir, "shows", path, 0);
   assert.deepEqual(await (await fetch(artist)).json(), { shows: [{ ...concert, id: "two" }] });
 });
+
+it("serves ranked related recordings against the current catalog and rejects empty snapshots", async () => {
+  const { dir, baseUrl } = await createTestEnv();
+  const recording = "11111111-2222-3333-4444-555555555555";
+  const url = `${baseUrl}/v1/recording/${recording}/similar`;
+  assert.equal((await fetch(url)).status, 404);
+  const tracks = new DatabaseSync(join(dir, "tracks.sqlite"));
+  const first = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+  const last = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  tracks.prepare("UPDATE tracks SET id = ? WHERE id = 'rec-1'").run(first);
+  tracks.prepare("UPDATE tracks SET id = ? WHERE id = 'rec-jp'").run(last);
+  tracks.close();
+  const path = join(dir, "related.sqlite");
+  const delta = new DatabaseSync(path);
+  delta.exec("CREATE TABLE related (recording BLOB PRIMARY KEY, matches BLOB)");
+  delta.prepare("INSERT INTO related VALUES (?, ?)").run(
+    Buffer.from(recording.replaceAll("-", ""), "hex"),
+    Buffer.from("ff".repeat(16) + "ffff" + "cc".repeat(16) + "aaaa" + "bb".repeat(16) + "5555", "hex"),
+  );
+  applyDeltaFile(dir, "related", path, 0);
+  delta.exec("DELETE FROM related");
+  delta.close();
+  assert.throws(() => applyDeltaFile(dir, "related", path, 0), /Empty/);
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /public/);
+  const { tracks: results } = await response.json();
+  assert.deepEqual(results.map((track: { recordingId: string }) => track.recordingId), [first, last]);
+  assert.deepEqual(results[0].genres, ["alternative rock"]);
+  assert.equal(results[0].title, "Paranoid Android");
+  assert.equal(results[0].score, 1);
+  assert.equal(results[1].score, 1 / 3);
+  assert.deepEqual(await (await fetch(url.replace(recording, last))).json(), { tracks: [] });
+});
