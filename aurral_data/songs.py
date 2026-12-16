@@ -1,13 +1,24 @@
+VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 CLEAN_TYPES = "('Album', 'EP', 'Single')"
-MIX = "list_has_any(s.secondaryTypes, ['Compilation', 'DJ-mix', 'Mixtape/Street'])"
-PLAIN = f"(s.type IN {CLEAN_TYPES} AND len(s.secondaryTypes) = 0)"
+VA_COMP = f"(s.artistId = '{VARIOUS_ARTISTS}'::UUID AND NOT list_contains(s.secondaryTypes, 'Soundtrack'))"
+MIX = f"(list_has_any(s.secondaryTypes, ['Compilation', 'DJ-mix', 'Mixtape/Street']) OR {VA_COMP})"
+PLAIN = f"(s.type IN {CLEAN_TYPES} AND len(s.secondaryTypes) = 0 AND NOT {VA_COMP})"
 PICK = " || ".join(f"({flag})::INT::VARCHAR" for flag in (
     "r.official",
     PLAIN,
     f"s.type IN {CLEAN_TYPES} AND NOT {MIX}",
     "s.type = 'Album'",
-    "len(s.secondaryTypes) = 0",
+    f"len(s.secondaryTypes) = 0 AND NOT {VA_COMP}",
 )) + " || r.rg::VARCHAR"
+
+NOISE_TITLE_PATTERN = (
+    r"(?:^|[\s(\[-])(?:karaoke|tribute to|commentary|ringtone|8-bit|lullaby version|"
+    r"sped up|slowed(?:\s*\+\s*reverb)?|a\s*cappella|acapella)(?:$|[\s)\]-])"
+)
+REISSUE_TITLE_PATTERN = (
+    r"(?:[\(\[]|\s[-–]\s)\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|reissue|anniversary|"
+    r"deluxe|expanded|bonus\s+track|collector'?s?\s+edition|mono\s+version|stereo\s+mix)"
+)
 
 # Scripts such as Thai and Hindi spell vowels with combining marks, so marks stay.
 # Emoji variation selectors are marks too, and they name nothing.

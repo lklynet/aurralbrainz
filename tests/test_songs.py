@@ -28,7 +28,9 @@ ALBUMS = {
     "mix": ("Album", ["Compilation", "DJ-mix", "Mixtape/Street"]),
     "live": ("Album", ["Live"]),
     "soundtrack": ("Album", ["Soundtrack"]),
+    "va": ("Album", []),
 }
+VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 ALBUM_IDS = {name: str(UUID(int=100 + n)) for n, name in enumerate(ALBUMS)}
 ALBUM_NAMES = {value: name for name, value in ALBUM_IDS.items()}
 ABOVE_THE_LAW = [("edit", "Above the Law", 9000, "mix"), ("original", "Above the Law", 800, "ep")]
@@ -70,6 +72,8 @@ CASES = {
         [("a", "Love ❤️", 900, "ep"), ("b", "Love", 800, "single")], [("a", "ep", 900)]),
     "a Japanese DJ-mix edit gives way to the EP version": (
         [("a", "夜に駆ける", 900, "mix"), ("b", "夜に駆ける", 800, "ep")], [("b", "ep", 900)]),
+    "an untagged Various Artists compilation gives way to the studio album": (
+        [("comp", "The Joker", 9000, "va"), ("orig", "The Joker", 800, "album")], [("orig", "album", 9000)]),
 }
 
 DIFFERENT_TITLES = {
@@ -97,8 +101,11 @@ def fill(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
     con.execute("CREATE OR REPLACE TABLE recording_stats (recording UUID, listeners BIGINT)")
     con.execute("INSERT INTO core (id, name) VALUES (?, 'Bad Meets Evil')", [ARTIST])
     for name, (kind, secondary) in ALBUMS.items():
-        con.execute("INSERT INTO summaries (rg, title, type, secondaryTypes, bootlegOnly) VALUES (?, ?, ?, ?, false)",
-                    [ALBUM_IDS[name], name, kind, secondary])
+        album_artist = VARIOUS_ARTISTS if name == "va" else ARTIST
+        con.execute(
+            "INSERT INTO summaries (rg, title, type, secondaryTypes, bootlegOnly, artistId) VALUES (?, ?, ?, ?, false, ?)",
+            [ALBUM_IDS[name], name, kind, secondary, album_artist],
+        )
     known = recording_ids(rows)
     for name, title, listeners, albums in rows:
         for album in albums.split():

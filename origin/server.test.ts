@@ -66,6 +66,9 @@ function createTestEnv(rateLimitPerMin = 0) {
     "etag-status-1",
   );
   dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run("v1/playlists", Buffer.from('{"playlists":[]}'), 0, "index");
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run("v1/editorial", Buffer.from('{"version":2,"playlists":[]}'), 0, "ed-index");
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run("v1/editorial-artists/aa", Buffer.from('{"artists":{}}'), 0, "ed-aa");
+  dd.prepare("INSERT INTO docs VALUES (?, ?, ?, ?)").run("v1/editorial/mood-chill/0", Buffer.from('{"version":"0abc","tracks":[]}'), 0, "ed-slot");
   dd.prepare("INSERT INTO aliases VALUES (?, ?)").run("v1/artist/old-a-1", "v1/artist/a-1");
   dd.close();
   applyDeltaFile(dir, "docs", docsDelta, 0);
@@ -264,6 +267,16 @@ describe("aurral-data origin server", () => {
     const playlists = await fetch(`${baseUrl}/v1/playlists`);
     assert.equal(playlists.headers.get("cache-control"), "public, max-age=3600, stale-while-revalidate=3600");
     assert.deepEqual(await playlists.json(), { playlists: [] });
+
+    const editorial = await fetch(`${baseUrl}/v1/editorial`);
+    assert.equal(editorial.headers.get("cache-control"), "public, max-age=3600, stale-while-revalidate=3600");
+    assert.deepEqual(await editorial.json(), { version: 2, playlists: [] });
+
+    const editorialArtists = await fetch(`${baseUrl}/v1/editorial-artists/aa`);
+    assert.equal(editorialArtists.headers.get("cache-control"), "public, max-age=3600, stale-while-revalidate=3600");
+
+    const editorialSlot = await fetch(`${baseUrl}/v1/editorial/mood-chill/0`);
+    assert.match(editorialSlot.headers.get("cache-control") ?? "", /max-age=86400/);
 
     const status = await fetch(`${baseUrl}/_meta/status.json`);
     assert.equal(status.status, 200);

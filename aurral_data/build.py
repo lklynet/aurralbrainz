@@ -28,6 +28,8 @@ from origin_sync import (
 from songs import songs
 from playlist_pools import genre_pools
 from editorial import Catalog, genre_editions
+from editorial_meta import EditorialMetaPaths, export_editorial_meta
+from editorial_v2 import build_and_publish_editorial_v2
 from themes import calendar_editions, crossovers, holiday_songs
 from timely import timely_editions
 
@@ -969,9 +971,82 @@ def publish_genres(publisher: Publisher) -> None:
     kinds = Counter(entry["kind"] for entry in catalog.entries.values())
     breakdown = ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items()))
     log(f"playlists: {len(pools)} genres, {len(catalog.entries)} editions ({breakdown}), {len(catalog.members)} featured artists")
+    if _has_editorial_source(con):
+        exported = asyncio.run(export_editorial_meta(work / "editorial-meta"))
+        meta_paths = EditorialMetaPaths(
+            artist_meta=exported.artist_meta,
+            area_containment=exported.area_containment,
+            entity_tags=exported.entity_tags,
+            credits=exported.credits,
+            recording_links=exported.recording_links,
+            genre_counts=counts_path,
+        )
+        v2_counts = build_and_publish_editorial_v2(
+            con,
+            publisher,
+            today,
+            pools,
+            root / "lb" / "recent",
+            PLACEHOLDER_ARTISTS,
+            meta_paths,
+            work / "related_edges.parquet",
+            work,
+        )
+        if v2_counts:
+            v2_summary = ", ".join(f"{count} {kind}" for kind, count in sorted(v2_counts.items()))
+            log(f"editorial v2: {sum(v2_counts.values())} editions ({v2_summary})")
     con.close()
     publisher.finish("genres")
     log(f"genres: {len(index)} written, {publisher.uploaded} uploads")
+
+
+def _has_editorial_source(con: duckdb.DuckDBPyConnection) -> bool:
+    required = ("core", "recordings", "summaries", "recording_stats", "artist_stats")
+    existing = {row[0] for row in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+    if not all(name in existing for name in required):
+        return False
+    return con.execute("SELECT count(*) FROM recordings").fetchone()[0] > 0
+
+
+def publish_editorial(publisher: Publisher) -> None:
+    counts_path, subgenres_path = asyncio.run(export_genres(work / "genres"))
+    exported = asyncio.run(export_editorial_meta(work / "editorial-meta"))
+    con = connect()
+    rows = genre_artists(con, counts_path, subgenres_path, GENRE_ARTISTS_LIMIT)
+    ranked = {}
+    for genre, artists in sorted(rows):
+        key = genre_key(genre)
+        if not key or key in ranked:
+            continue
+        ranked[key] = (genre, json.loads(artists))
+    today = datetime.now(timezone.utc).date()
+    pools = genre_pools(con, {
+        key: (name, [a for a in members if a["id"] not in PLACEHOLDER_ARTISTS])
+        for key, (name, members) in ranked.items()
+    })
+    meta_paths = EditorialMetaPaths(
+        artist_meta=exported.artist_meta,
+        area_containment=exported.area_containment,
+        entity_tags=exported.entity_tags,
+        credits=exported.credits,
+        recording_links=exported.recording_links,
+        genre_counts=counts_path,
+    )
+    v2_counts = build_and_publish_editorial_v2(
+        con,
+        publisher,
+        today,
+        pools,
+        root / "lb" / "recent",
+        PLACEHOLDER_ARTISTS,
+        meta_paths,
+        work / "related_edges.parquet",
+        work,
+    )
+    con.close()
+    publisher.finish("editorial")
+    v2_summary = ", ".join(f"{count} {kind}" for kind, count in sorted(v2_counts.items()))
+    log(f"editorial v2: {sum(v2_counts.values())} editions ({v2_summary}), {publisher.uploaded} uploads")
 
 
 def publish_fresh(publisher: Publisher) -> None:
@@ -1347,6 +1422,8 @@ if __name__ == "__main__":
         publish_albums(Publisher(dry_run), only)
     elif stage == "genres":
         publish_genres(Publisher(dry_run))
+    elif stage == "editorial":
+        publish_editorial(Publisher(dry_run))
     elif stage == "fresh":
         publish_fresh(Publisher(dry_run))
     elif stage == "pool-stats":
