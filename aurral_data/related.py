@@ -95,12 +95,38 @@ def snapshot(con: duckdb.DuckDBPyConnection, db: sqlite3.Connection) -> int:
     return count
 
 
-def build(target: Path, scratch: Path) -> None:
+def export_edges(con: duckdb.DuckDBPyConnection, target: Path) -> None:
+    part = target.with_suffix(".parquet.part")
+    con.execute("""
+        COPY (
+            WITH ranked AS (
+                SELECT p.seed, p.neighbor, p.score, e.recording,
+                       row_number() OVER (PARTITION BY p.seed, e.artist ORDER BY p.score DESC, p.neighbor) AS r
+                FROM pairs p JOIN eligible e ON e.i = p.neighbor
+            ), chosen AS (
+                SELECT seed, neighbor, score, recording AS neighbor_recording FROM ranked WHERE r <= 2
+                QUALIFY row_number() OVER (PARTITION BY seed ORDER BY score DESC, neighbor) <= 30
+            )
+            SELECT s.recording AS seed, c.neighbor_recording AS neighbor, c.score::FLOAT AS score
+            FROM chosen c JOIN eligible s ON s.i = c.seed
+        ) TO ? (FORMAT parquet, COMPRESSION zstd)
+    """, [str(part)])
+    part.replace(target)
+
+
+def build(target: Path, scratch: Path, edges_target: Path | None = None) -> None:
     with connect_duckdb() as con:
         log("related: collecting listener favorites")
         top_recordings(con, root / "lb" / "recording", scratch)
         log("related: scoring shared listeners")
         score(con, f"SELECT recording::UUID AS recording, artist FROM ({tracks_query(TRACK_MIN_LISTENERS)})")
+        if edges_target is not None:
+            export_edges(con, edges_target)
+            ab_moods = edges_target.parent / "ab_moods.parquet"
+            if ab_moods.exists():
+                from acoustic.diffuse import diffuse_audio
+                audio_count = diffuse_audio(ab_moods, edges_target, edges_target.parent / "recording_audio.parquet")
+                log(f"related: diffused {audio_count} 10D audio vectors")
         with closing(sqlite3.connect(target)) as db, db:
             count = snapshot(con, db)
         log(f"related: {count} recordings")
@@ -109,11 +135,12 @@ def build(target: Path, scratch: Path) -> None:
 if __name__ == "__main__":
     with TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp)
+        edges_path = work / "related_edges.parquet"
         if sys.argv[1] == "seed-sqlite":
-            build(Path(sys.argv[2]), folder)
+            build(Path(sys.argv[2]), folder, edges_path)
         elif sys.argv[1] == "sync":
             path = folder / "related.sqlite"
-            build(path, folder)
+            build(path, folder, edges_path)
             push_delta("related", path)
         else:
             sys.exit("Expected sync or seed-sqlite <tracks.sqlite>")

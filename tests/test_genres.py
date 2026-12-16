@@ -204,6 +204,41 @@ class GenresTest(unittest.TestCase):
         self.assertEqual([t["year"] for t in artists[0]["tracks"]], [1962, 1971, 1962])
         self.assertEqual(artists[0]["tracks"][1]["recordingId"], artist_id(11))
 
+    def test_ranked_tracks_excludes_va_compilations_and_uses_original_release_year(self):
+        from playlist_pools import ranked_tracks
+
+        va_id = "89ad4ac3-39f7-470e-963a-56509c546377"
+        artist = artist_id(1)
+        spec_core = ", ".join(f'"{c}" {k}' for c, k in build.SCHEMAS["core"][1].items())
+        spec_sum = ", ".join(f'"{c}" {k}' for c, k in build.SCHEMAS["summaries"][1].items())
+        spec_rec = ", ".join(f'"{c}" {k}' for c, k in build.SCHEMAS["recordings"][1].items())
+        self.con.execute(f"CREATE OR REPLACE TABLE core ({spec_core})")
+        self.con.execute(f"CREATE OR REPLACE TABLE summaries ({spec_sum})")
+        self.con.execute(f"CREATE OR REPLACE TABLE recordings ({spec_rec})")
+        self.con.execute("CREATE OR REPLACE TABLE piece_tracks (artist UUID, tracks JSON)")
+        self.con.execute("INSERT INTO core (id, name, genres) VALUES (?, 'Classic Band', ['Rock'])", [artist])
+        self.con.execute(
+            "INSERT INTO summaries (rg, title, type, secondaryTypes, releaseStatuses, firstReleaseDate, artistId, bootlegOnly) VALUES "
+            "(?, 'Music of the Millennium II', 'Album', [], ['Official'], '2002-01-01', ?, false), "
+            "(?, 'Heavy Traffic', 'Album', [], ['Official'], '2002-09-23', ?, false), "
+            "(?, 'Original LP', 'Album', [], ['Official'], '1977-10-01', ?, false)",
+            [artist_id(10), va_id, artist_id(11), artist, artist_id(12), artist],
+        )
+        self.con.execute(
+            "INSERT INTO recordings VALUES "
+            "(?, 'The Joker', ?, 200000, ?, true), "
+            "(?, 'Rocking All Over the World', ?, 200000, ?, true), "
+            "(?, 'Rocking All Over the World', ?, 200000, ?, true)",
+            [artist_id(20), artist_id(10), artist, artist_id(21), artist_id(11), artist, artist_id(22), artist_id(12), artist],
+        )
+        self.con.execute("INSERT INTO piece_tracks VALUES (?, ?)", [artist, json.dumps([
+            {"recordingId": artist_id(20), "title": "The Joker", "albumId": artist_id(10), "durationMs": 200000, "listeners": 8000},
+            {"recordingId": artist_id(21), "title": "Rocking All Over the World", "albumId": artist_id(11), "durationMs": 200000, "listeners": 2000},
+        ])])
+        tracks = ranked_tracks(self.con, {artist})[artist]["tracks"]
+        self.assertEqual([t["title"] for t in tracks], ["Rocking All Over the World"])
+        self.assertEqual(tracks[0]["year"], 1977)
+
     def test_publish_genres_writes_ranked_genre_and_index(self):
         counts_path, subgenres_path = seed(
             self.con,
