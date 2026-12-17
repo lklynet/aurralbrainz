@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import duckdb
+import numpy as np
 
 from acoustic import AUDIO_DIMS
 
@@ -128,36 +129,46 @@ def parse_source_to_parquet(
     batch_size: int = 50_000,
     tmp_dir: Path | None = None,
 ) -> int:
-    con = duckdb.connect(":memory:")
-    _configure_duckdb(con, tmp_dir or target.parent, "2GB", threads=2)
-    col_defs = ", ".join(f"{dim} FLOAT" for dim in AUDIO_DIMS)
-    con.execute(f"CREATE TABLE raw (recording UUID, {col_defs})")
-    batch: list[tuple] = []
+    sums: dict[str, list[float]] = {}
+    counts: dict[str, int] = {}
     total = 0
+    dim_count = len(AUDIO_DIMS)
 
     for name, payload in _iter_archive(source):
         parsed = parse_submission(payload, name)
         if parsed is None:
             continue
         mbid, vals = parsed
-        batch.append((mbid, *vals))
         total += 1
-        if len(batch) >= batch_size:
-            con.executemany(
-                f"INSERT INTO raw VALUES (?::UUID, {', '.join('?' for _ in AUDIO_DIMS)})",
-                batch,
-            )
-            batch.clear()
-    if batch:
-        con.executemany(
-            f"INSERT INTO raw VALUES (?::UUID, {', '.join('?' for _ in AUDIO_DIMS)})",
-            batch,
-        )
+        acc = sums.get(mbid)
+        if acc is None:
+            sums[mbid] = list(vals)
+            counts[mbid] = 1
+        else:
+            for i in range(dim_count):
+                acc[i] += vals[i]
+            counts[mbid] += 1
 
-    avg_cols = ", ".join(f"avg({dim})::FLOAT AS {dim}" for dim in AUDIO_DIMS)
+    if total == 0:
+        return 0
+
+    mbids = list(sums.keys())
+    sub_arr = np.fromiter((counts[m] for m in mbids), dtype=np.int32, count=len(mbids))
+    mat = np.array(list(sums.values()), dtype=np.float32) / sub_arr[:, None]
+    sums.clear()
+    counts.clear()
+
+    batch = {
+        "recording": np.array(mbids, dtype=str),
+        **{dim: mat[:, j] for j, dim in enumerate(AUDIO_DIMS)},
+        "submissions": sub_arr,
+    }
+    con = duckdb.connect(":memory:")
+    _configure_duckdb(con, tmp_dir or target.parent, "2GB", threads=2)
+    dim_select = ", ".join(f"{dim}::FLOAT AS {dim}" for dim in AUDIO_DIMS)
     part = target.with_suffix(".parquet.part")
     con.execute(
-        f"COPY (SELECT recording, {avg_cols}, count(*)::INT AS submissions FROM raw GROUP BY recording) "
+        f"COPY (SELECT recording::UUID AS recording, {dim_select}, submissions::INT AS submissions FROM batch) "
         f"TO ? (FORMAT parquet, COMPRESSION zstd)",
         [str(part)],
     )
