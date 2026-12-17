@@ -221,8 +221,8 @@ def louvain_communities(
     return node_to_super
 
 
-def load_worlds_catalog(path: Path = CATALOG_PATH) -> list[dict]:
-    if not path.exists():
+def _read_catalog_file(path: Path | None) -> list[dict]:
+    if path is None or not path.exists():
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -230,6 +230,16 @@ def load_worlds_catalog(path: Path = CATALOG_PATH) -> list[dict]:
         return []
     worlds = data.get("worlds") if isinstance(data, dict) else None
     return [w for w in worlds if isinstance(w, dict) and w.get("id") and w.get("name")] if isinstance(worlds, list) else []
+
+
+def load_worlds_catalog(path: Path = CATALOG_PATH, *, seed_path: Path | None = None) -> list[dict]:
+    merged: dict[str, dict] = {}
+    if seed_path is not None and seed_path != path:
+        for entry in _read_catalog_file(seed_path):
+            merged[entry["id"]] = entry
+    for entry in _read_catalog_file(path):
+        merged[entry["id"]] = entry
+    return list(merged.values())
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
@@ -356,6 +366,7 @@ def world_editions(
     *,
     audio: Mapping[str, tuple[float, ...]] | None = None,
     catalog_path: Path = CATALOG_PATH,
+    seed_path: Path | None = None,
     evidence_path: Path | None = None,
     resolutions: tuple[float, ...] = DEFAULT_RESOLUTIONS,
     min_tracks: int = 45,
@@ -469,7 +480,7 @@ def world_editions(
         if len(kept) >= max_worlds:
             break
 
-    catalog_entries = load_worlds_catalog(catalog_path)
+    catalog_entries = load_worlds_catalog(catalog_path, seed_path=seed_path)
     catalog_sets = [(entry, set(entry.get("coreIds") or ())) for entry in catalog_entries]
     matched_catalog: set[str] = set()
     used_names: set[str] = {entry["name"].casefold() for entry in catalog_entries}

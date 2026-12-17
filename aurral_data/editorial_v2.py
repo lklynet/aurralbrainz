@@ -31,6 +31,7 @@ from editorial_tracks import (
     signature_artists,
 )
 from playlist_pools import Genre
+from world_curator import auto_curate_worlds, resolve_worlds_catalog_path
 from worlds import CATALOG_PATH, world_editions
 
 
@@ -336,7 +337,7 @@ def build_and_publish_editorial_v2(
     related_edges_path: Path | None,
     work_dir: Path,
     *,
-    worlds_catalog_path: Path = CATALOG_PATH,
+    worlds_catalog_path: Path | None = None,
 ) -> dict[str, int]:
     required = ("core", "recordings", "summaries", "recording_stats", "artist_stats")
     if not all(_table_exists(con, tbl) for tbl in required):
@@ -354,19 +355,17 @@ def build_and_publish_editorial_v2(
         con.execute("SELECT id::VARCHAR, image FROM core WHERE image IS NOT NULL").fetchall()
     )
 
+    resolved_catalog_path = (
+        worlds_catalog_path
+        if worlds_catalog_path is not None
+        else resolve_worlds_catalog_path(work_dir, CATALOG_PATH)
+    )
+    seed_catalog_path = None if worlds_catalog_path is not None else CATALOG_PATH
+    evidence_path = work_dir / "worlds_evidence.jsonl"
+
     all_items: list[EditorialItem] = []
     all_items.extend(pulse_editions(con, today, recent_folder, excluded, related))
     all_items.extend(mood_editions(con, today, related, audio=audio))
-    all_items.extend(
-        world_editions(
-            con,
-            today,
-            related,
-            audio=audio,
-            catalog_path=worlds_catalog_path,
-            evidence_path=work_dir / "worlds_evidence.jsonl",
-        )
-    )
     all_items.extend(label_editions(con, today, related))
     all_items.extend(city_scene_editions(con, today, related))
     all_items.extend(credit_editions(con, today, related))
@@ -374,6 +373,23 @@ def build_and_publish_editorial_v2(
     all_items.extend(women_editions(con, today, related))
     all_items.extend(craft_editions(con, today, related))
     all_items.extend(reference_editions(pools, today, related))
+    discovered_worlds = world_editions(
+        con,
+        today,
+        related,
+        audio=audio,
+        catalog_path=resolved_catalog_path,
+        seed_path=seed_catalog_path,
+        evidence_path=evidence_path,
+    )
+    auto_curate_worlds(
+        evidence_path,
+        resolved_catalog_path,
+        discovered_worlds,
+        seed_path=seed_catalog_path,
+        taken_names={item.name for item in all_items},
+    )
+    all_items.extend(discovered_worlds)
 
     if audio:
         for item in all_items:

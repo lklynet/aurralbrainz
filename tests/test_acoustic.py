@@ -175,6 +175,24 @@ class AcousticPipelineTest(unittest.TestCase):
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed[0], rid)
 
+    def test_ingest_sources_supports_resumable_shards_dir_and_parallel_workers(self):
+        rec_a = uid(501)
+        rec_b = uid(502)
+        dir_a = self.dir / "src_a"
+        dir_b = self.dir / "src_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        (dir_a / f"{rec_a}.json").write_text(json.dumps(make_ab_json(rec_a, {"happy": 0.8})))
+        (dir_b / f"{rec_b}.json").write_text(json.dumps(make_ab_json(rec_b, {"sad": 0.9})))
+        shards_dir = self.dir / "shards"
+        out = self.dir / "ab_parallel.parquet"
+        count = ingest_sources([dir_a, dir_b], out, self.dir / "tmp", shards_dir=shards_dir, workers=2)
+        self.assertEqual(count, 2)
+        self.assertTrue((shards_dir / "shard-000.parquet").exists())
+        self.assertTrue((shards_dir / "shard-001.parquet").exists())
+        count_resumed = ingest_sources([dir_a, dir_b], out, self.dir / "tmp", shards_dir=shards_dir, workers=2)
+        self.assertEqual(count_resumed, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
