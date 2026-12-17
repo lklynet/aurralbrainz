@@ -15,6 +15,7 @@ import duckdb
 from acoustic import AUDIO_DIMS, energy_valence, score_audio_for_moods
 from acoustic.diffuse import diffuse_audio
 from acoustic.ingest_ab import ingest_sources, parse_submission
+from acoustic.publish_hints import build_snapshot, pack_features
 from editorial_tracks import load_recording_audio, playlist_energy_valence, sequence_tracks
 
 
@@ -204,6 +205,30 @@ class AcousticPipelineTest(unittest.TestCase):
         self.assertTrue((shards_dir / "shard-001.parquet").exists())
         count_resumed = ingest_sources([dir_a, dir_b], out, self.dir / "tmp", shards_dir=shards_dir, workers=2)
         self.assertEqual(count_resumed, 2)
+
+    def test_publish_hints_packs_diffused_parquet_into_sqlite_snapshot(self):
+        import sqlite3
+        from contextlib import closing
+
+        rec = uid(777)
+        ab_path = self.dir / "ab.parquet"
+        con = duckdb.connect(":memory:")
+        con.execute(
+            f"COPY (SELECT '{rec}' AS recording, 0.8::DOUBLE AS danceable, 0.2::DOUBLE AS acoustic, "
+            "0.4::DOUBLE AS aggressive, 0.7::DOUBLE AS electronic, 0.6::DOUBLE AS happy, "
+            "0.5::DOUBLE AS party, 0.3::DOUBLE AS relaxed, 0.1::DOUBLE AS sad, "
+            "0.9::DOUBLE AS instrumental, 0.75::DOUBLE AS bright, 0.85::DOUBLE AS confidence) "
+            f"TO '{ab_path}' (FORMAT parquet)"
+        )
+        con.close()
+        delta = self.dir / "audio.sqlite"
+        with closing(sqlite3.connect(delta)) as db:
+            count = build_snapshot(ab_path, db)
+            db.commit()
+            rows = db.execute("SELECT recording, features FROM audio_hints").fetchall()
+        self.assertEqual(count, 1)
+        self.assertEqual(rows[0][0], UUID(rec).bytes)
+        self.assertEqual(rows[0][1], pack_features((0.8, 0.2, 0.4, 0.7, 0.6, 0.5, 0.3, 0.1, 0.9, 0.75), 0.85))
 
 
 if __name__ == "__main__":

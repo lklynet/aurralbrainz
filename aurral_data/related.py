@@ -142,5 +142,9 @@ if __name__ == "__main__":
             path = folder / "related.sqlite"
             build(path, folder, edges_path)
             push_delta("related", path)
+            audio = work / "recording_audio.parquet"
+            if audio.exists():
+                from acoustic.publish_hints import sync
+                sync(audio)
         else:
             sys.exit("Expected sync or seed-sqlite <tracks.sqlite>")
