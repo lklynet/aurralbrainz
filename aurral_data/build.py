@@ -373,6 +373,23 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
     return merged
 
 
+RECORDING_FORMAT_RANK = {"Digital Media": 0, "CD": 1}
+
+
+def recording_durations(releases: list[dict]) -> dict[str, int]:
+    best: dict[str, tuple[tuple[bool, int], int]] = {}
+    for release in releases:
+        ranks = {m["position"]: RECORDING_FORMAT_RANK.get(m["format"], 2) for m in release["media"]}
+        for track in release["tracks"]:
+            recording, duration = track["recordingId"], track["durationMs"]
+            if not recording or not duration or duration <= 0:
+                continue
+            rank = (release["status"] != "Official", ranks.get(track["mediumNumber"] or 1, 2))
+            if recording not in best or rank < best[recording][0]:
+                best[recording] = rank, duration
+    return {recording: duration for recording, (_, duration) in best.items()}
+
+
 def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str]) -> list[str]:
     merged: list[str] = []
     recording_aliases_map: dict[str, set[str]] = {}
@@ -393,6 +410,8 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
             "artistId": clean(album.get("artistid")) or (artist_ids[0] if artist_ids else None),
             "artistIds": artist_ids, "bootlegOnly": bootleg_only(statuses),
         })
+        doc = album_document(album, names)
+        durations = recording_durations(doc["releases"])
         credited: set[str] = set()
         seen_recordings: set[str] = set()
         canonical_first = sorted(album.get("releases") or [], key=lambda r: (
@@ -419,14 +438,14 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
                     seen_recordings.add(recording)
                     out["recordings"].write({
                         "recording": recording, "title": resolved_track, "rg": album["id"],
-                        "durationMs": track.get("durationms"), "artist": clean(track.get("artistid")) or None,
+                        "durationMs": durations.get(recording), "artist": clean(track.get("artistid")) or None,
                         "official": clean(release.get("status")) == "Official",
                     })
         for artist in sorted(credited):
             out["credits"].write({"artist": artist, "rg": album["id"]})
         aliases = clean_list(album.get("oldids"))
         merged.extend(aliases)
-        out["album_docs"].write({"rg": album["id"], "doc": json.dumps(album_document(album, names), ensure_ascii=False),
+        out["album_docs"].write({"rg": album["id"], "doc": json.dumps(doc, ensure_ascii=False),
                                  "aliases": aliases})
         count += 1
         if count % 500_000 == 0:

@@ -40,6 +40,29 @@ class BuildChurnTest(unittest.TestCase):
             rows = con.execute("SELECT artist::VARCHAR, listeners FROM artist_stats").fetchall()
             self.assertCountEqual(rows, [(artist, 3), (mbid(2), 1)])
 
+    def test_recording_uses_cd_duration_without_changing_the_vinyl_track(self):
+        def pressing(n, medium, duration, status="Official"):
+            return {
+                "id": mbid(n), "status": status, "releasedate": str(1977 + n),
+                "media": [{"Position": 1, "Format": medium}],
+                "tracks": [{"recordingid": mbid(8), "trackname": "Sad Eyes", "mediumnumber": 1,
+                            "durationms": duration}],
+            }
+
+        album = {"id": mbid(1), "releases": [
+            pressing(2, '12" Vinyl', 191000),
+            pressing(3, "CD", 255000),
+            pressing(4, "Digital Media", None),
+            pressing(5, "Digital Media", 214000, "Bootleg"),
+        ]}
+        out = {name: mock.Mock() for name in self.build.ALBUM_TABLES}
+        with mock.patch.object(self.build, "records", return_value=[album]):
+            self.build.stage_albums(Path("albums.jsonl"), out, {})
+        out["recordings"].write.assert_called_once()
+        self.assertEqual(out["recordings"].write.call_args.args[0]["durationMs"], 255000)
+        doc = json.loads(out["album_docs"].write.call_args.args[0]["doc"])
+        self.assertEqual(doc["releases"][0]["tracks"][0]["durationMs"], 191000)
+
     def test_artwork_sources_prefer_canonical_release_and_skip_conflicting_ids(self):
         import catalog_artwork as artwork
 
