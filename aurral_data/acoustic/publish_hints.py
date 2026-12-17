@@ -75,7 +75,7 @@ def sync(source: Path, work_dir: Path | None = None) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Publish diffused AcousticBrainz audio hints to origin")
-    parser.add_argument("source", type=Path, help="Path to audio_diffused.parquet or ab_moods.parquet")
+    parser.add_argument("source", type=Path, help="Path to recording_audio.parquet or ab_moods.parquet")
     args = parser.parse_args()
     sync(args.source)
 
