@@ -8,7 +8,7 @@ from pathlib import Path
 
 import duckdb
 
-from acoustic import score_audio_for_moods
+from acoustic import energy_valence, score_audio_for_moods
 from editorial import friday
 from editorial_recipes import (
     CHANNELS,
@@ -270,12 +270,16 @@ def mood_editions(
         excl_list = list(recipe.exclude_genres)
 
         clauses = ["t.is_studio", "NOT t.is_va", "NOT t.is_reissue"]
+        audio_labels = (*recipe.moods, *recipe.moments)
+        high_energy = any(m in ("workout", "rage", "party", "aggressive", "energetic") for m in audio_labels)
         if recipe.min_year is not None:
             clauses.append(f"t.year >= {int(recipe.min_year)}")
         if recipe.max_year is not None:
             clauses.append(f"t.year <= {int(recipe.max_year)}")
         if recipe.acoustic_only:
             clauses.append("t.is_acoustic_title")
+        elif high_energy:
+            clauses.append("NOT t.is_acoustic_title")
         if recipe.instrumental_only:
             clauses.append("t.is_instrumental_title")
 
@@ -352,8 +356,11 @@ def mood_editions(
         """, params).fetchall()
 
         candidates: list[tuple[float, dict]] = []
+        audio_outliers: list[tuple[float, dict]] = []
         has_rich_signal = bool(anchors or (has_tags and tags_lower) or audio)
-        audio_labels = (*recipe.moods, *recipe.moments)
+        is_workout_or_rage = "workout" in recipe.moments or "rage" in recipe.moments
+        is_party = "party" in recipe.moments
+        is_sleep = "sleep" in recipe.moments
         for row in rows:
             track = _row_to_track(row)
             rid = track["recordingId"]
@@ -376,7 +383,24 @@ def mood_editions(
                 score += pop * 0.35
             else:
                 score += pop
-            candidates.append((score, track))
+
+            is_outlier = False
+            if audio_vec is not None and not is_anchor:
+                track_energy, _ = energy_valence(audio_vec)
+                if (
+                    audio_fit < -0.20
+                    or (is_workout_or_rage and track_energy < 40)
+                    or (is_party and track_energy < 35)
+                    or (is_sleep and track_energy > 35)
+                ):
+                    is_outlier = True
+            if is_outlier:
+                audio_outliers.append((score - 20.0, track))
+            else:
+                candidates.append((score, track))
+
+        if len(candidates) < recipe.size and audio_outliers:
+            candidates.extend(audio_outliers)
 
         arc = "wave"
         if "workout" in recipe.moments:

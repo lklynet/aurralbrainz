@@ -765,6 +765,48 @@ class EditorialV2Test(unittest.TestCase):
         self.assertEqual(entry["valence"], 48)
         self.assertEqual([t["recordingId"] for t in cat2.tracks_by_id["world-test1234"]], [uid(9001)])
 
+    def test_mood_editions_filters_acoustic_and_audio_energy_outliers(self):
+        today = date(2026, 4, 15)
+        audio: dict[str, tuple[float, ...]] = {}
+        for i in range(1, 70):
+            _, _, rid = self._insert_track(
+                idx=400 + i,
+                artist_name=f"Metal Band {i}",
+                title=f"Riff Storm {i}",
+                genres=["Metal", "Heavy Metal"],
+                year=2015,
+                listeners=5000 - i * 10,
+            )
+            audio[rid] = (0.7, 0.05, 0.9, 0.1, 0.3, 0.7, 0.05, 0.1, 0.1, 0.5)
+
+        _, _, acoustic_ballad = self._insert_track(
+            idx=501,
+            artist_name="Famous Metal Band",
+            title="Sleep (acoustic version)",
+            genres=["Metal", "Heavy Metal"],
+            year=2015,
+            listeners=500_000,
+        )
+        audio[acoustic_ballad] = (0.1, 0.95, 0.02, 0.05, 0.2, 0.05, 0.92, 0.6, 0.2, 0.3)
+
+        _, _, quiet_interlude = self._insert_track(
+            idx=502,
+            artist_name="Quiet Metal Interlude",
+            title="Still Water",
+            genres=["Metal", "Heavy Metal"],
+            year=2015,
+            listeners=400_000,
+        )
+        audio[quiet_interlude] = (0.15, 0.85, 0.05, 0.05, 0.2, 0.05, 0.9, 0.7, 0.8, 0.2)
+
+        build_editorial_tracks(self.con, today, set())
+        prepare_editorial_views(self.con)
+        items = {item.id: item for item in mood_editions(self.con, today, audio=audio)}
+        self.assertIn("mood-metal-workout", items)
+        picked = {t["recordingId"] for t in items["mood-metal-workout"].tracks}
+        self.assertNotIn(acoustic_ballad, picked)
+        self.assertNotIn(quiet_interlude, picked)
+
 
 if __name__ == "__main__":
     unittest.main()
