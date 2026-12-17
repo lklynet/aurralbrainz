@@ -26,14 +26,16 @@ def diffuse_audio(
 ) -> int:
     if not ab_moods_path.exists():
         raise FileNotFoundError(f"Missing AcousticBrainz parquet: {ab_moods_path}")
+    tmp_dir = Path(os.environ.get("TMPDIR", str(output_path.parent)))
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    cols = ", ".join(AUDIO_DIMS)
     con = duckdb.connect(":memory:")
+    con.execute("SET memory_limit = '5GB'")
+    con.execute("SET threads = 4")
+    con.execute("SET temp_directory = ?", [str(tmp_dir)])
     try:
-        cols = ", ".join(AUDIO_DIMS)
-        ab_rows = con.execute(
-            f"SELECT recording::VARCHAR AS recording, {cols} FROM read_parquet(?)",
-            [str(ab_moods_path)],
-        ).fetchall()
-        if not ab_rows:
+        ab_total = int(con.execute("SELECT count(*) FROM read_parquet(?)", [str(ab_moods_path)]).fetchone()[0])
+        if ab_total == 0:
             return 0
 
         if not related_edges_path.exists():
@@ -43,16 +45,31 @@ def diffuse_audio(
                 COPY (
                     SELECT recording, {cols}, 'ab'::VARCHAR AS source, 1.0::FLOAT AS confidence
                     FROM read_parquet(?)
+                    ORDER BY recording
                 ) TO ? (FORMAT parquet, COMPRESSION zstd)
                 """,
                 [str(ab_moods_path), str(part)],
             )
             part.replace(output_path)
-            return len(ab_rows)
+            return ab_total
 
         edge_rows = con.execute(
             "SELECT seed::VARCHAR, neighbor::VARCHAR, score::DOUBLE FROM read_parquet(?) WHERE score >= ?",
             [str(related_edges_path), min_edge_score],
+        ).fetchall()
+
+        ab_rows = con.execute(
+            f"""
+            WITH graph_nodes AS (
+                SELECT seed AS recording FROM read_parquet(?) WHERE score >= ?
+                UNION
+                SELECT neighbor AS recording FROM read_parquet(?) WHERE score >= ?
+            )
+            SELECT a.recording::VARCHAR AS recording, {cols}
+            FROM read_parquet(?) a
+            SEMI JOIN graph_nodes g ON a.recording = g.recording
+            """,
+            [str(related_edges_path), min_edge_score, str(related_edges_path), min_edge_score, str(ab_moods_path)],
         ).fetchall()
     finally:
         con.close()
@@ -113,15 +130,15 @@ def diffuse_audio(
         current = next_vals
 
     kept = np.flatnonzero(has_val)
-    if len(kept) == 0:
-        return 0
-
     kept_ids = [nodes[i] for i in kept]
-    kept_vecs = np.clip(current[kept], 0.0, 1.0)
+    kept_vecs = np.clip(current[kept], 0.0, 1.0) if len(kept) else np.zeros((0, d), dtype=np.float32)
     kept_sources = ["ab" if known[i] else "diffused" for i in kept]
     kept_conf = confidence[kept]
 
     out_con = duckdb.connect(":memory:")
+    out_con.execute("SET memory_limit = '5GB'")
+    out_con.execute("SET threads = 4")
+    out_con.execute("SET temp_directory = ?", [str(tmp_dir)])
     try:
         batch = {
             "recording": np.array(kept_ids, dtype=str),
@@ -131,20 +148,35 @@ def diffuse_audio(
         }
         part = output_path.with_suffix(".parquet.part")
         dim_select = ", ".join(f"{dim}::FLOAT AS {dim}" for dim in AUDIO_DIMS)
+        ab_dim_select = ", ".join(f"a.{dim}::FLOAT AS {dim}" for dim in AUDIO_DIMS)
+        out_con.execute(
+            f"""
+            CREATE TEMP TABLE diffused_graph AS
+            SELECT recording::UUID AS recording, {dim_select}, source::VARCHAR AS source, confidence::FLOAT AS confidence
+            FROM batch
+            """
+        )
         out_con.execute(
             f"""
             COPY (
-                SELECT recording::UUID AS recording, {dim_select}, source::VARCHAR AS source, confidence::FLOAT AS confidence
-                FROM batch
+                SELECT recording, {cols}, source, confidence
+                FROM (
+                    SELECT recording, {cols}, source, confidence FROM diffused_graph
+                    UNION ALL
+                    SELECT a.recording, {ab_dim_select}, 'ab'::VARCHAR AS source, 1.0::FLOAT AS confidence
+                    FROM read_parquet(?) a
+                    ANTI JOIN diffused_graph d ON a.recording = d.recording
+                )
                 ORDER BY recording
             ) TO ? (FORMAT parquet, COMPRESSION zstd)
             """,
-            [str(part)],
+            [str(ab_moods_path), str(part)],
         )
+        total_out = int(out_con.execute("SELECT count(*) FROM read_parquet(?)", [str(part)]).fetchone()[0])
         part.replace(output_path)
     finally:
         out_con.close()
-    return len(kept_ids)
+    return total_out
 
 
 def main() -> None:
