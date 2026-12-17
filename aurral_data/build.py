@@ -25,6 +25,7 @@ from origin_sync import (
     push_delta,
     write_docs_delta,
 )
+from canonical import ensure_canonical_tables
 from songs import songs
 from playlist_pools import genre_pools
 from editorial import Catalog, genre_editions
@@ -734,12 +735,18 @@ def counted(con: duckdb.DuckDBPyConnection, table: str, key: str, source: str) -
 
 def stats(lab: Path) -> None:
     con = connect()
+    ensure_canonical_tables(con)
     counted(con, "recording_stats", "recording",
-            f"SELECT mbid AS key, user_id FROM read_parquet('{root / 'lb' / 'recording'}/*.parquet')")
+            f"SELECT coalesce(cr.canonical_recording, TRY_CAST(l.mbid AS UUID)) AS key, l.user_id "
+            f"FROM read_parquet('{root / 'lb' / 'recording'}/*.parquet') l "
+            "LEFT JOIN canonical_recording_redirects cr ON cr.recording = TRY_CAST(l.mbid AS UUID)")
     con.execute("SET disabled_optimizers='build_side_probe_side'")
     counted(con, "album_stats", "rg",
-            f"SELECT r.rg AS key, l.user_id FROM read_parquet('{root / 'lb' / 'release'}/*.parquet') l "
-            "JOIN releases r ON r.release = TRY_CAST(l.mbid AS UUID)")
+            f"SELECT coalesce(rr.release_group, r.rg) AS key, l.user_id "
+            f"FROM read_parquet('{root / 'lb' / 'release'}/*.parquet') l "
+            "LEFT JOIN canonical_release_redirects rr ON rr.release = TRY_CAST(l.mbid AS UUID) "
+            "LEFT JOIN releases r ON r.release = coalesce(rr.canonical_release, TRY_CAST(l.mbid AS UUID)) "
+            "WHERE coalesce(rr.release_group, r.rg) IS NOT NULL")
     con.execute("RESET disabled_optimizers")
     counted(con, "artist_stats", "artist",
             f"SELECT mbid AS key, user_id FROM read_parquet('{lab / 'reduced' / 'user_artist'}/*.parquet')")
@@ -757,13 +764,14 @@ ALBUM_FIELDS = """struct_pack(id := s.rg, title := s.title, type := s.type, seco
 
 
 def track_pieces(con: duckdb.DuckDBPyConnection) -> None:
+    ensure_canonical_tables(con)
     con.execute(f"""
         CREATE OR REPLACE TABLE piece_tracks AS
         SELECT artist, to_json(list(track ORDER BY rank)) AS tracks FROM (
             SELECT artist, struct_pack(recordingId := recording, title := title, albumId := rg,
                        durationMs := durationMs, listeners := shown(listeners)) AS track,
                    row_number() OVER (PARTITION BY artist ORDER BY listeners DESC, recording) AS rank
-            FROM ({songs()})
+            FROM ({songs(use_canonical=True)})
         ) WHERE rank <= {TOP_TRACKS_LIMIT} GROUP BY artist
     """)
 
@@ -1052,12 +1060,15 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
     con = connect()
     if publisher.dry_run:
         con.begin()
+    ensure_canonical_tables(con)
     con.execute('ALTER TABLE album_docs ADD COLUMN IF NOT EXISTS "tracks_digest" VARCHAR')
     con.execute(f"""
         CREATE OR REPLACE TABLE piece_album_tracks AS
         WITH listened AS (
             SELECT r.rg, r.recording, st.listeners, max(st.listeners) OVER (PARTITION BY r.rg) AS top
-            FROM recordings r JOIN recording_stats st ON st.recording = r.recording
+            FROM recordings r
+            LEFT JOIN canonical_recording_redirects cr ON cr.recording = r.recording
+            JOIN recording_stats st ON st.recording = coalesce(cr.canonical_recording, r.recording)
             WHERE st.listeners * 2 >= {POPULAR_TRACKS_FLOOR}
         ), candidates AS (
             SELECT rg, recording, count(*) OVER (PARTITION BY rg ORDER BY listeners DESC) AS reach

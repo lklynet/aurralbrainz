@@ -66,6 +66,8 @@ prepare_build() {
     similar_ran=1
   fi
   if [ "$(cat state/stats-month 2>/dev/null)" != "$month" ] || [ "$similar_ran" -eq 1 ]; then
+    STEP="canonical"
+    "$PY" "$REPO/aurral_data/canonical.py" sync || echo "Keeping previous canonical redirects" >&2
     STEP="stats"
     "$PY" "$REPO/aurral_data/build.py" stats "$LAB"
     touch state/stats-publish-pending
