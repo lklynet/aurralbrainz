@@ -31,7 +31,8 @@ MAX_NEIGHBORS_PER_NODE = 25
 MIN_EDGE_WEIGHT = 0.05
 MIN_COHESION = 0.25
 JACCARD_MATCH_THRESHOLD = 0.35
-DEDUP_JACCARD_THRESHOLD = 0.70
+DEDUP_JACCARD_THRESHOLD = 0.45
+ARTIST_DEDUP_JACCARD_THRESHOLD = 0.45
 
 MOOD_TAG_MAP = {
     "chill": ("chill", "Chill"),
@@ -232,14 +233,8 @@ def _read_catalog_file(path: Path | None) -> list[dict]:
     return [w for w in worlds if isinstance(w, dict) and w.get("id") and w.get("name")] if isinstance(worlds, list) else []
 
 
-def load_worlds_catalog(path: Path = CATALOG_PATH, *, seed_path: Path | None = None) -> list[dict]:
-    merged: dict[str, dict] = {}
-    if seed_path is not None and seed_path != path:
-        for entry in _read_catalog_file(seed_path):
-            merged[entry["id"]] = entry
-    for entry in _read_catalog_file(path):
-        merged[entry["id"]] = entry
-    return list(merged.values())
+def load_worlds_catalog(path: Path = CATALOG_PATH) -> list[dict]:
+    return _read_catalog_file(path)
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
@@ -366,7 +361,6 @@ def world_editions(
     *,
     audio: Mapping[str, tuple[float, ...]] | None = None,
     catalog_path: Path = CATALOG_PATH,
-    seed_path: Path | None = None,
     evidence_path: Path | None = None,
     resolutions: tuple[float, ...] = DEFAULT_RESOLUTIONS,
     min_tracks: int = 45,
@@ -458,6 +452,15 @@ def world_editions(
                 continue
             node_scores.sort(key=lambda pair: (-pair[0], pair[1]))
             core_ids = [rid for _, rid in node_scores[:30]]
+            core_artist_names: list[str] = []
+            seen_core_artists: set[str] = set()
+            for _, rid in node_scores:
+                aname = (track_by_id[rid].get("artistName") or "").strip().casefold()
+                if aname and aname not in seen_core_artists:
+                    seen_core_artists.add(aname)
+                    core_artist_names.append(aname)
+                    if len(core_artist_names) >= 15:
+                        break
             total_listeners = sum(track_by_id[rid]["listeners"] for _, rid in node_scores)
             quality = cohesion * math.log1p(total_listeners) * math.log1p(len(artist_ids))
             discovered.append({
@@ -466,6 +469,7 @@ def world_editions(
                 "quality": quality,
                 "core_ids": core_ids,
                 "core_set": set(core_ids),
+                "core_artists": set(core_artist_names),
                 "node_scores": node_scores,
                 "artist_count": len(artist_ids),
             })
@@ -474,14 +478,25 @@ def world_editions(
 
     kept: list[dict] = []
     for cand in discovered:
-        if any(_jaccard(cand["core_set"], prev["core_set"]) >= DEDUP_JACCARD_THRESHOLD for prev in kept):
+        if any(
+            _jaccard(cand["core_set"], prev["core_set"]) >= DEDUP_JACCARD_THRESHOLD
+            or _jaccard(cand["core_artists"], prev["core_artists"]) >= ARTIST_DEDUP_JACCARD_THRESHOLD
+            for prev in kept
+        ):
             continue
         kept.append(cand)
         if len(kept) >= max_worlds:
             break
 
-    catalog_entries = load_worlds_catalog(catalog_path, seed_path=seed_path)
-    catalog_sets = [(entry, set(entry.get("coreIds") or ())) for entry in catalog_entries]
+    catalog_entries = load_worlds_catalog(catalog_path)
+    catalog_sets = [
+        (
+            entry,
+            set(entry.get("coreIds") or ()),
+            {str(a).strip().casefold() for a in entry.get("topArtists") or () if str(a).strip()},
+        )
+        for entry in catalog_entries
+    ]
     matched_catalog: set[str] = set()
     used_names: set[str] = {entry["name"].casefold() for entry in catalog_entries}
     used_ids: set[str] = set()
@@ -492,10 +507,12 @@ def world_editions(
     for rank_idx, cluster in enumerate(kept):
         best_entry = None
         best_sim = 0.0
-        for entry, cset in catalog_sets:
+        for entry, cset, aset in catalog_sets:
             if entry["id"] in matched_catalog:
                 continue
             sim = _jaccard(cluster["core_set"], cset)
+            if aset:
+                sim = max(sim, _jaccard(cluster["core_artists"], aset))
             if sim >= JACCARD_MATCH_THRESHOLD and sim > best_sim:
                 best_sim = sim
                 best_entry = entry

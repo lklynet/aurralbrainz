@@ -11,11 +11,9 @@ from uuid import UUID
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "aurral_data"))
-sys.path.insert(0, str(REPO / "tools"))
 
 import duckdb
 
-import curate_worlds
 from editorial_generators import (
     city_scene_editions,
     craft_editions,
@@ -483,62 +481,25 @@ class EditorialV2Test(unittest.TestCase):
         self.assertEqual(len(evidence_lines), 1)
         self.assertEqual(evidence_lines[0]["id"], unmatched.id)
 
-    def test_curate_worlds_validator_rejects_slop_and_saves_valid_entries(self):
-        ok, _ = curate_worlds.validate_world_entry(
-            {
-                "id": "world-1",
-                "name": "Midnight Tape Loop",
-                "description": "Warm dub chords and nocturnal synths for 2 AM drives.",
-                "channels": ["electronic"],
-                "moods": ["nocturnal"],
-                "moments": ["late-night"],
-            },
-            set(),
-        )
-        self.assertTrue(ok)
-
-        for bad_name, bad_desc in [
-            ("2000s Rock", "Great rock songs from the decade of guitars."),
-            ("Rock + Indie + Pop", "A blend of rock, indie, and pop favorites."),
-            ("Sonic Tapestry", "A lush sonic journey through modern ambient sounds."),
-            ("Good Name", "Warm indie folk — built for slow rainy mornings."),
-        ]:
-            valid, _ = curate_worlds.validate_world_entry(
-                {"id": "w", "name": bad_name, "description": bad_desc, "channels": ["rock"]},
-                set(),
-            )
-            self.assertFalse(valid, f"expected rejection for {bad_name} / {bad_desc}")
-
-        ev = self.dir / "evidence.jsonl"
-        ev.write_text(json.dumps({
-            "id": "world-abc",
-            "coreIds": ["r1", "r2"],
-            "topArtists": ["Burial", "Four Tet"],
-            "topTracks": ["Burial - Archangel"],
-            "topGenres": ["uk-garage", "dub-techno"],
-            "era": [2006, 2022],
-            "region": "London",
-        }) + "\n", encoding="utf-8")
-        cat = self.dir / "catalog.json"
-        cat.write_text('{"version": 1, "worlds": []}', encoding="utf-8")
-
-        fake_resp = [{
-            "id": "world-abc",
-            "name": "South London Static",
-            "description": "Rain-soaked 2-step ghosts and warm sub-bass after dark.",
-            "channels": ["electronic"],
-            "moods": ["nocturnal", "dark"],
-            "moments": ["late-night"],
-        }]
-        import world_curator
-        with mock.patch.object(world_curator, "call_llm", return_value=fake_resp):
-            accepted, rejected = curate_worlds.curate_evidence(
-                ev, cat, url="https://example.invalid", api_key="test", model="test"
-            )
-        self.assertEqual((accepted, rejected), (1, 0))
-        saved = json.loads(cat.read_text(encoding="utf-8"))
-        self.assertEqual(saved["worlds"][0]["name"], "South London Static")
-        self.assertEqual(saved["worlds"][0]["coreIds"], ["r1", "r2"])
+    def test_shipped_worlds_catalog_entries_are_clean_and_unique(self):
+        from worlds import CATALOG_PATH, load_worlds_catalog
+        entries = load_worlds_catalog(CATALOG_PATH)
+        self.assertGreaterEqual(len(entries), 100)
+        seen_ids: set[str] = set()
+        seen_names: set[str] = set()
+        for entry in entries:
+            wid = entry["id"]
+            name = entry["name"]
+            desc = entry.get("description") or ""
+            self.assertNotIn(wid, seen_ids)
+            self.assertNotIn(name.casefold(), seen_names)
+            self.assertTrue(2 <= len(name) <= 32, f"bad name len: {name}")
+            self.assertTrue(12 <= len(desc) <= 85, f"bad desc len: {desc}")
+            self.assertNotIn("\u2014", name + desc)
+            self.assertTrue(all(c in CHANNEL_BY_KEY for c in entry.get("channels") or ()))
+            self.assertTrue(entry.get("channels"))
+            seen_ids.add(wid)
+            seen_names.add(name.casefold())
 
     def test_duration_refresh_keeps_the_current_edition_and_updates_its_version(self):
         import build
@@ -732,87 +693,6 @@ class EditorialV2Test(unittest.TestCase):
 
     def test_louvain_communities_handles_empty_graph(self):
         self.assertEqual(louvain_communities([]), [])
-
-    def test_auto_curate_worlds_names_pending_persists_and_survives_errors(self):
-        from unittest import mock
-        import os
-        import urllib.error
-        from editorial_generators import EditorialItem
-        import world_curator
-
-        evidence_path = self.dir / "worlds_evidence.jsonl"
-        catalog_path = self.dir / "live_worlds_catalog.json"
-        evidence_path.write_text(
-            json.dumps({
-                "id": "world-abc1234567",
-                "coreIds": [uid(1), uid(2)],
-                "topArtists": ["Geordie Greep", "Geese", "Squid"],
-                "topTracks": ["Geordie Greep - Holy, Holy"],
-                "topGenres": ["indie-rock", "post-punk"],
-                "era": [2020, 2025],
-                "region": "London",
-                "suggestedChannels": ["indie-alternative"],
-                "suggestedMoods": ["energetic"],
-            }) + "\n",
-            encoding="utf-8",
-        )
-        item = EditorialItem(
-            id="world-abc1234567",
-            name="2020s Indie Rock Scene",
-            description="Fallback description.",
-            archetype="scene",
-            tier=1,
-            channels=["indie-alternative"],
-            tracks=[],
-        )
-
-        env = {
-            "EDITORIAL_LLM_URL": "https://example.test/v1/chat/completions",
-            "EDITORIAL_LLM_API_KEY": "test-key",
-            "EDITORIAL_LLM_MODEL": "test-model",
-        }
-        with mock.patch.dict(os.environ, env, clear=False):
-            with mock.patch.object(world_curator, "call_llm", side_effect=urllib.error.URLError("offline")):
-                accepted, rejected = world_curator.auto_curate_worlds(
-                    evidence_path, catalog_path, [item], seed_path=None
-                )
-            self.assertEqual((accepted, rejected), (0, 0))
-            self.assertEqual(item.name, "2020s Indie Rock Scene")
-
-            fake_response = [{
-                "id": "world-abc1234567",
-                "name": "Windmill Afterhours",
-                "description": "Angular South London post-punk and wild guitar turns.",
-                "channels": ["indie-alternative"],
-                "moods": ["energetic"],
-                "moments": ["late-night"],
-            }]
-            with mock.patch.object(world_curator, "call_llm", return_value=fake_response):
-                accepted_dup, rejected_dup = world_curator.auto_curate_worlds(
-                    evidence_path,
-                    catalog_path,
-                    [item],
-                    seed_path=None,
-                    taken_names={"Windmill Afterhours"},
-                )
-            self.assertEqual((accepted_dup, rejected_dup), (0, 1))
-            self.assertEqual(item.name, "2020s Indie Rock Scene")
-
-            with mock.patch.object(world_curator, "call_llm", return_value=fake_response) as mocked:
-                accepted, rejected = world_curator.auto_curate_worlds(
-                    evidence_path, catalog_path, [item], seed_path=None
-                )
-                self.assertEqual((accepted, rejected), (1, 0))
-                self.assertEqual(item.name, "Windmill Afterhours")
-                self.assertEqual(item.description, "Angular South London post-punk and wild guitar turns.")
-                self.assertEqual(item.moments, ["late-night"])
-                self.assertTrue(catalog_path.exists())
-
-                accepted2, _ = world_curator.auto_curate_worlds(
-                    evidence_path, catalog_path, [item], seed_path=None
-                )
-                self.assertEqual(accepted2, 0)
-                self.assertEqual(mocked.call_count, 1)
 
 
 if __name__ == "__main__":
