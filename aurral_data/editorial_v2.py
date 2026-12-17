@@ -380,12 +380,14 @@ def build_and_publish_editorial_v2(
         )
     )
 
+    related.clear()
     if audio:
         for item in all_items:
             if item.energy is None or item.valence is None:
                 energy, valence = playlist_energy_valence(item.tracks, audio)
                 item.energy = energy
                 item.valence = valence
+    audio = {}
 
     all_items.sort(key=lambda item: (item.tier, item.id))
     catalog = EditorialCatalog(publisher, today, artist_images)

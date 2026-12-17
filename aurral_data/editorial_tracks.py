@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
+import numpy as np
 
 from acoustic import AUDIO_DIMS, audio_distance, energy_valence
 from genres import genre_key
@@ -203,6 +204,7 @@ def load_related_graph(path: Path | None, min_score: float = 0.05) -> dict[str, 
     if path is None or not path.exists():
         return {}
     con = duckdb.connect()
+    con.execute("SET memory_limit = '2GB'")
     try:
         rows = con.execute(
             "SELECT seed::VARCHAR, neighbor::VARCHAR, score::DOUBLE FROM read_parquet(?) WHERE score >= ?",
@@ -216,32 +218,87 @@ def load_related_graph(path: Path | None, min_score: float = 0.05) -> dict[str, 
     return graph
 
 
+class AudioVectors(Mapping[str, tuple[float, ...]]):
+    __slots__ = ("_keys", "_vals")
+
+    def __init__(self, keys: np.ndarray, vals: np.ndarray) -> None:
+        if len(keys) > 1 and not bool(np.all(keys[:-1] <= keys[1:])):
+            order = np.argsort(keys)
+            keys = keys[order]
+            vals = vals[order]
+        self._keys = keys
+        self._vals = vals
+
+    def _index(self, key: object) -> int:
+        if not isinstance(key, str) or len(self._keys) == 0:
+            return -1
+        try:
+            raw = key.encode("ascii")
+        except UnicodeEncodeError:
+            return -1
+        idx = int(np.searchsorted(self._keys, raw))
+        if idx < len(self._keys) and self._keys[idx] == raw:
+            return idx
+        return -1
+
+    def __getitem__(self, key: str) -> tuple[float, ...]:
+        idx = self._index(key)
+        if idx < 0:
+            raise KeyError(key)
+        return tuple(self._vals[idx].tolist())
+
+    def get(self, key: str, default=None):
+        idx = self._index(key)
+        if idx < 0:
+            return default
+        return tuple(self._vals[idx].tolist())
+
+    def __contains__(self, key: object) -> bool:
+        return self._index(key) >= 0
+
+    def __len__(self) -> int:
+        return int(len(self._keys))
+
+    def __iter__(self):
+        for raw in self._keys:
+            yield raw.decode("ascii")
+
+
+def _audio_vectors_from_arrays(arrs: Mapping[str, np.ndarray]) -> AudioVectors:
+    keys = np.asarray(arrs["recording"], dtype="S36")
+    if len(keys) == 0:
+        return AudioVectors(keys, np.empty((0, len(AUDIO_DIMS)), dtype=np.float32))
+    vals = np.column_stack([arrs[dim].astype(np.float32, copy=False) for dim in AUDIO_DIMS])
+    return AudioVectors(keys, vals)
+
+
 def load_recording_audio(
     path: Path | None,
     con: duckdb.DuckDBPyConnection | None = None,
-) -> dict[str, tuple[float, ...]]:
+) -> Mapping[str, tuple[float, ...]]:
     if path is None or not path.exists():
         return {}
     cols = ", ".join(f"a.{dim}" for dim in AUDIO_DIMS)
     if con is not None:
-        rows = con.execute(
+        arrs = con.execute(
             f"""
-            SELECT a.recording::VARCHAR, {cols}
+            SELECT a.recording::VARCHAR AS recording, {cols}
             FROM read_parquet(?) a
             SEMI JOIN editorial_tracks t ON a.recording = t.recording
             """,
             [str(path)],
-        ).fetchall()
-        return {row[0]: tuple(float(v) for v in row[1:]) for row in rows}
+        ).fetchnumpy()
+        return _audio_vectors_from_arrays(arrs)
     local = duckdb.connect()
+    local.execute("SET memory_limit = '2GB'")
     try:
-        rows = local.execute(
-            f"SELECT a.recording::VARCHAR, {cols} FROM read_parquet(?) a",
+        arrs = local.execute(
+            f"SELECT a.recording::VARCHAR AS recording, {cols} FROM read_parquet(?) a",
             [str(path)],
-        ).fetchall()
+        ).fetchnumpy()
     finally:
         local.close()
-    return {row[0]: tuple(float(v) for v in row[1:]) for row in rows}
+    return _audio_vectors_from_arrays(arrs)
 
 
 def playlist_energy_valence(
