@@ -40,12 +40,13 @@ BANNED_PHRASES = (
 )
 
 SYSTEM_PROMPT = """You are a music editor naming playlists for Aurral in Deezer's playful, casual editorial voice.
-Examples of great names (inspiration only, do not reuse verbatim): "super sad", "Cozy Coffeeshop", "Techno Tunnel", "Late Night Soul", "Rock & Chill", "Crying on the Dancefloor", "Bedroom Haze", "Afterhours", "Mirrorball", "More Banjo, Please!", "90s Skatepark", "Piano Bar", "Planet Stoner".
-Examples of BAD names (never write these): "2000s Rock", "Rock + Indie + Pop", "Indie Rock Essentials", "Sonic Tapestry of Post-Punk", "Melancholic Ethereal Journey".
+Examples of great names (inspiration only, do not reuse verbatim): "super sad", "Cozy Coffeeshop", "Techno Tunnel", "Rock & Chill", "Crying on the Dancefloor", "More Banjo, Please!", "90s Skatepark", "Piano Bar", "Planet Stoner", "Main Character Pop", "Basement Fuzz".
+Examples of BAD names (never write these): "2000s Rock", "Rock + Indie + Pop", "Indie Rock Essentials", "Late Night Radio", "Sonic Tapestry of Post-Punk", "Melancholic Ethereal Journey".
 
 Rules:
-- Title: 2 to 32 characters. Playful, evocative, grounded in the real scene/artists. Lowercase is allowed when it fits ("super sad", "chill lofi"). Never reuse a name in avoidNames or repeat a name across clusters.
-- Description: 12 to 85 characters. One punchy casual sentence describing the exact sound or feeling. Never use em-dashes or AI cliches (no "tapestry", "journey", "symphony of", "elevate", "immerse", "curated collection").
+- Base every title and description directly on the cluster's real artists, era, and sound. Never default to generic "Late Night", "Midnight", "Haze", "Radio", or "Vibes" unless the artists are genuinely nocturnal.
+- Title: 2 to 32 characters. Playful, specific, grounded in the real scene/artists. Lowercase is allowed when it fits ("super sad", "chill lofi"). Never reuse a name in avoidNames or repeat a name across clusters.
+- Description: 12 to 85 characters. One punchy casual sentence describing the exact sound or feeling. Never use em-dashes or AI cliches (no "tapestry", "journey", "symphony of", "elevate", "immerse", "curated collection", "vibes").
 - channels: 1 to 2 keys from the allowed list.
 - moods: 0 to 2 keys from the allowed list.
 - moments: 0 to 2 keys from the allowed list.
@@ -132,9 +133,9 @@ def call_llm(
         "clusters": [
             {
                 "id": item["id"],
-                "topArtists": item.get("topArtists", [])[:10],
-                "topTracks": item.get("topTracks", [])[:10],
-                "topGenres": item.get("topGenres", [])[:6],
+                "topArtists": item.get("topArtists", [])[:8],
+                "topTracks": item.get("topTracks", [])[:6],
+                "topGenres": item.get("topGenres", [])[:5],
                 "era": item.get("era"),
                 "region": item.get("region"),
                 "suggestedChannels": item.get("suggestedChannels", []),
@@ -174,8 +175,15 @@ def call_llm(
             raise
     content = data["choices"][0]["message"]["content"]
     parsed = _extract_json_payload(content)
-    worlds = parsed.get("worlds") if isinstance(parsed, dict) else None
-    return worlds if isinstance(worlds, list) else []
+    if isinstance(parsed, dict):
+        worlds = parsed.get("worlds")
+        if isinstance(worlds, list):
+            return worlds
+        if len(batch) == 1 and "name" in parsed:
+            entry = dict(parsed)
+            entry.setdefault("id", batch[0]["id"])
+            return [entry]
+    return []
 
 
 def _write_catalog(catalog_path: Path, by_id: dict[str, dict]) -> None:
@@ -197,6 +205,7 @@ def curate_evidence(
     api_key: str,
     model: str,
     batch_size: int = 10,
+    timeout: int = 180,
     limit: int | None = None,
     dry_run: bool = False,
     seed_path: Path | None = CATALOG_PATH,
@@ -224,37 +233,48 @@ def curate_evidence(
 
     accepted = 0
     rejected = 0
+    consecutive_errors = 0
     evidence_by_id = {item["id"]: item for item in pending}
 
     for start in range(0, len(pending), batch_size):
         batch = pending[start : start + batch_size]
-        responses = call_llm(
-            batch,
-            url=url,
-            api_key=api_key,
-            model=model,
-            avoid_names=used_world_names[-150:],
-        )
+        try:
+            responses = call_llm(
+                batch,
+                url=url,
+                api_key=api_key,
+                model=model,
+                timeout=timeout,
+                avoid_names=used_world_names[-150:],
+            )
+            consecutive_errors = 0
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError) as exc:
+            consecutive_errors += 1
+            print(f"world curation batch {start // batch_size + 1} failed: {exc}", file=sys.stderr)
+            if consecutive_errors >= 3:
+                break
+            continue
         batch_accepted = 0
         for raw in responses:
             if not isinstance(raw, dict):
                 rejected += 1
                 continue
-            wid = str(raw.get("id") or "").strip()
+            wid = str(raw.get("id") or (batch[0]["id"] if len(batch) == 1 else "")).strip()
             src = evidence_by_id.get(wid)
             if not src:
                 rejected += 1
                 continue
-            ok, reason = validate_world_entry(raw, existing_names)
+            raw_entry = dict(raw, id=wid)
+            ok, reason = validate_world_entry(raw_entry, existing_names)
             if not ok:
                 rejected += 1
                 print(f"rejected {wid}: {reason}", file=sys.stderr)
                 continue
-            name = " ".join(str(raw["name"]).split())
-            desc = " ".join(str(raw["description"]).split())
-            channels = [c for c in raw.get("channels") or [] if c in CHANNEL_BY_KEY][:2]
-            moods = [m for m in raw.get("moods") or [] if m in VALID_MOODS][:2]
-            moments = [m for m in raw.get("moments") or [] if m in VALID_MOMENTS][:2]
+            name = " ".join(str(raw_entry["name"]).split())
+            desc = " ".join(str(raw_entry["description"]).split())
+            channels = [c for c in raw_entry.get("channels") or [] if c in CHANNEL_BY_KEY][:2]
+            moods = [m for m in raw_entry.get("moods") or [] if m in VALID_MOODS][:2]
+            moments = [m for m in raw_entry.get("moments") or [] if m in VALID_MOMENTS][:2]
             existing_names.add(name.casefold())
             used_world_names.append(name)
             by_id[wid] = {
@@ -280,7 +300,7 @@ def auto_curate_worlds(
     catalog_path: Path,
     items: list[EditorialItem],
     *,
-    batch_size: int = 10,
+    batch_size: int | None = None,
     seed_path: Path | None = CATALOG_PATH,
     taken_names: set[str] | None = None,
 ) -> tuple[int, int]:
@@ -292,6 +312,17 @@ def auto_curate_worlds(
     if not evidence_path.exists() or evidence_path.stat().st_size == 0:
         return 0, 0
 
+    if batch_size is None:
+        env_batch = os.environ.get("EDITORIAL_LLM_BATCH_SIZE", "").strip()
+        if env_batch.isdigit() and int(env_batch) > 0:
+            batch_size = int(env_batch)
+        elif "127.0.0.1" in url or "localhost" in url:
+            batch_size = 1
+        else:
+            batch_size = 10
+    env_timeout = os.environ.get("EDITORIAL_LLM_TIMEOUT", "").strip()
+    timeout = int(env_timeout) if env_timeout.isdigit() and int(env_timeout) > 0 else 180
+
     accepted = 0
     rejected = 0
     try:
@@ -302,6 +333,7 @@ def auto_curate_worlds(
             api_key=api_key,
             model=model,
             batch_size=batch_size,
+            timeout=timeout,
             seed_path=seed_path,
             taken_names=taken_names,
         )
