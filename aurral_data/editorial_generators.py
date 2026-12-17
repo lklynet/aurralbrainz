@@ -980,38 +980,63 @@ def craft_editions(
                 LIMIT 800
             """, {"inst": [i.lower() for i in recipe.instruments]}).fetchall()
         elif recipe.mode == "soundtrack":
-            tag_clause = ""
-            if has_tags and recipe.tags:
-                tag_clause = """
-                    OR EXISTS (
-                        SELECT 1 FROM ed_entity_tags et
-                        WHERE et.entity IN (t.recording, t.album_id, t.artist)
-                          AND et.tag IN (SELECT unnest($tags::VARCHAR[]))
-                    )
-                """
-            genre_clause = ""
-            if recipe.genres:
-                genre_clause = """
-                    EXISTS (
-                        SELECT 1 FROM ed_artist_genre_keys gk
-                        WHERE gk.artist = t.artist AND gk.slug IN (SELECT unnest($genres::VARCHAR[]))
-                    )
-                """
             params: dict[str, object] = {}
+            ctes: list[str] = []
+            match_unions: list[str] = []
             if recipe.genres:
                 params["genres"] = list(recipe.genres)
+                ctes.append("""
+                    genre_artists AS (
+                        SELECT DISTINCT artist
+                        FROM ed_artist_genre_keys
+                        WHERE slug IN (SELECT unnest($genres::VARCHAR[]))
+                    )
+                """)
+                match_unions.append("""
+                    SELECT t.recording
+                    FROM editorial_tracks t
+                    SEMI JOIN genre_artists ga ON ga.artist = t.artist
+                    WHERE NOT t.is_reissue
+                """)
             if has_tags and recipe.tags:
                 params["tags"] = [t.lower() for t in recipe.tags]
+                ctes.append("""
+                    tag_entities AS (
+                        SELECT DISTINCT kind, entity
+                        FROM ed_entity_tags
+                        WHERE tag IN (SELECT unnest($tags::VARCHAR[]))
+                    )
+                """)
+                match_unions.extend([
+                    """
+                    SELECT t.recording
+                    FROM editorial_tracks t
+                    SEMI JOIN tag_entities te ON te.kind = 'recording' AND te.entity = t.recording
+                    WHERE NOT t.is_reissue
+                    """,
+                    """
+                    SELECT t.recording
+                    FROM editorial_tracks t
+                    SEMI JOIN tag_entities te ON te.kind = 'release_group' AND te.entity = t.album_id
+                    WHERE NOT t.is_reissue
+                    """,
+                    """
+                    SELECT t.recording
+                    FROM editorial_tracks t
+                    SEMI JOIN tag_entities te ON te.kind = 'artist' AND te.entity = t.artist
+                    WHERE NOT t.is_reissue
+                    """,
+                ])
+            if not match_unions:
+                match_unions.append("SELECT t.recording FROM editorial_tracks t WHERE NOT t.is_reissue AND t.is_soundtrack")
+            ctes.append(f"matched AS ({' UNION '.join(match_unions)})")
             rows = con.execute(f"""
+                WITH {', '.join(ctes)}
                 SELECT {TRACK_SELECT},
                        ln(1 + t.listeners) + (CASE WHEN t.is_soundtrack THEN 4.0 ELSE 0.0 END) AS score
                 FROM editorial_tracks t
+                SEMI JOIN matched m ON m.recording = t.recording
                 WHERE NOT t.is_reissue
-                  AND (
-                      (t.is_soundtrack AND ({genre_clause or 'true'} {tag_clause}))
-                      OR ({genre_clause or 'false'})
-                      {tag_clause}
-                  )
                 ORDER BY score DESC, t.recording_id
                 LIMIT 800
             """, params).fetchall()
