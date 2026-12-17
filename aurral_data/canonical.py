@@ -1,6 +1,7 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import urllib.request
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 
-DEFAULT_CANONICAL_URL = "https://data.metabrainz.org/pub/musicbrainz/listenbrainz/canonical-data/"
+DEFAULT_CANONICAL_URL = "https://data.metabrainz.org/pub/musicbrainz/canonical_data/"
 DUMP_DIR_RE = re.compile(r'href="(musicbrainz-canonical-dump-[^"/]+/)"', re.I)
 ARCHIVE_RE = re.compile(r'href="(musicbrainz-canonical-dump-[^"]+\.tar(?:\.zst|\.gz)?)"', re.I)
 USER_AGENT = "aurral-data"
@@ -52,7 +53,8 @@ def _extract_csvs_from_archive(archive_path: Path, dest: Path) -> tuple[Path | N
                         target = dest / base
                         src = archive.extractfile(member)
                         if src is not None:
-                            target.write_bytes(src.read())
+                            with target.open("wb") as output:
+                                shutil.copyfileobj(src, output)
                             wanted[base] = target
                     if all(wanted.values()):
                         break
@@ -67,10 +69,13 @@ def _extract_csvs_from_archive(archive_path: Path, dest: Path) -> tuple[Path | N
                     target = dest / base
                     src = archive.extractfile(member)
                     if src is not None:
-                        target.write_bytes(src.read())
+                        with target.open("wb") as output:
+                            shutil.copyfileobj(src, output)
                         wanted[base] = target
                 if all(wanted.values()):
                     break
+    if not all(wanted.values()):
+        raise ValueError("Incomplete canonical redirect archive")
     return wanted["canonical_recording_redirect.csv"], wanted["canonical_release_redirect.csv"]
 
 
@@ -165,12 +170,16 @@ def main() -> None:
 
     con = connect()
     try:
+        con.begin()
         if args.source is not None:
             counts = ingest_canonical(con, args.source)
         else:
             with TemporaryDirectory(dir=work, prefix="canonical-dl-") as tmp:
                 archive = download_latest(Path(tmp), args.url)
                 counts = ingest_canonical(con, archive)
+        if not any(counts.values()):
+            raise ValueError("Empty canonical redirect snapshot")
+        con.commit()
         log(f"canonical: loaded {counts['recordings']} recording redirects, {counts['releases']} release redirects")
     finally:
         con.close()
