@@ -399,9 +399,6 @@ def mood_editions(
             else:
                 candidates.append((score, track))
 
-        if len(candidates) < recipe.size and audio_outliers:
-            candidates.extend(audio_outliers)
-
         arc = "wave"
         if "workout" in recipe.moments:
             arc = "ramp"
@@ -409,6 +406,11 @@ def mood_editions(
             arc = "settle"
         elif "focus" in recipe.moments:
             arc = "steady"
+
+        unique_artists = len({t["artistId"] for _, t in candidates})
+        if unique_artists < recipe.size and audio_outliers:
+            candidates.extend(audio_outliers)
+            audio_outliers = []
 
         tracks = curate_tracklist(
             candidates,
@@ -420,6 +422,17 @@ def mood_editions(
             audio=audio,
             energy_arc=arc,
         )
+        if not tracks and audio_outliers:
+            tracks = curate_tracklist(
+                candidates + audio_outliers,
+                size=recipe.size,
+                min_size=min(30, recipe.size),
+                key=recipe.id,
+                rotation_bucket=week,
+                related=related,
+                audio=audio,
+                energy_arc=arc,
+            )
         if not tracks:
             continue
         items.append(EditorialItem(
