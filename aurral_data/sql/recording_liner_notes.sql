@@ -7,13 +7,6 @@ WITH rg_recordings AS (
     JOIN recording ON recording.id = track.recording
    WHERE release_group.gid = ANY($1::uuid[])
 ),
-rel_attrs AS (
-  SELECT la.link,
-         array_agg(DISTINCT lat.name ORDER BY lat.name) AS attrs
-    FROM link_attribute la
-    JOIN link_attribute_type lat ON lat.id = la.attribute_type
-   GROUP BY la.link
-),
 rec_artist_credits AS (
   SELECT
     rr.rg_gid::text AS rg,
@@ -24,13 +17,18 @@ rec_artist_credits AS (
     a.name AS target_name,
     NULL::text AS extra_id,
     NULL::text AS extra_name,
-    COALESCE(ra.attrs, ARRAY[]::text[]) AS attributes
+    ARRAY(
+      SELECT DISTINCT lat.name::text
+      FROM link_attribute la
+      JOIN link_attribute_type lat ON lat.id = la.attribute_type
+      WHERE la.link = k.id
+      ORDER BY 1
+    ) AS attributes
   FROM rg_recordings rr
   JOIN l_artist_recording l ON l.entity1 = rr.rec_id
   JOIN link k ON k.id = l.link
   JOIN link_type lt ON lt.id = k.link_type
   JOIN artist a ON a.id = l.entity0
-  LEFT JOIN rel_attrs ra ON ra.link = k.id
   WHERE lt.name IN (
     'producer', 'co-producer', 'executive producer',
     'mix', 'mastering', 'recording', 'engineer',
@@ -47,7 +45,13 @@ work_artist_credits AS (
     a.name AS target_name,
     NULL::text AS extra_id,
     NULL::text AS extra_name,
-    COALESCE(ra.attrs, ARRAY[]::text[]) AS attributes
+    ARRAY(
+      SELECT DISTINCT lat.name::text
+      FROM link_attribute la
+      JOIN link_attribute_type lat ON lat.id = la.attribute_type
+      WHERE la.link = kw.id
+      ORDER BY 1
+    ) AS attributes
   FROM rg_recordings rr
   JOIN l_recording_work lrw ON lrw.entity0 = rr.rec_id
   JOIN link krw ON krw.id = lrw.link
@@ -56,7 +60,6 @@ work_artist_credits AS (
   JOIN link kw ON kw.id = law.link
   JOIN link_type ltw ON ltw.id = kw.link_type
   JOIN artist a ON a.id = law.entity0
-  LEFT JOIN rel_attrs ra ON ra.link = kw.id
   WHERE ltw.name IN ('composer', 'lyricist', 'writer')
 ),
 rec_samples AS (
