@@ -31,21 +31,33 @@ def song_key(title: str) -> str:
         ELSE lower(trim({title})) END"""
 
 
-def songs() -> str:
+def songs(*, use_canonical: bool = False) -> str:
+    if use_canonical:
+        canon_join = "LEFT JOIN canonical_recording_redirects cr ON cr.recording = r.recording"
+        stats_join = "JOIN recording_stats st ON st.recording = coalesce(cr.canonical_recording, r.recording)"
+        is_canon_expr = "bool_and(cr.recording IS NULL) AS is_canonical"
+        variant_order = "(mix_leads AND plain) DESC, is_canonical DESC, listeners DESC, recording"
+    else:
+        canon_join = ""
+        stats_join = "JOIN recording_stats st ON st.recording = r.recording"
+        is_canon_expr = "true AS is_canonical"
+        variant_order = "(mix_leads AND plain) DESC, listeners DESC, recording"
     return f"""
         SELECT artist, recording, song_listeners AS listeners, title, durationMs, rg, release_rank FROM (
             SELECT *, row_number() OVER (
-                PARTITION BY artist, song ORDER BY (mix_leads AND plain) DESC, listeners DESC, recording) AS variant
+                PARTITION BY artist, song ORDER BY {variant_order}) AS variant
             FROM (
                 SELECT *, first_value(listeners) OVER leaders AS song_listeners, first_value(mix) OVER leaders AS mix_leads
                 FROM (
                     SELECT *, {song_key("title")} AS song FROM (
                         SELECT r.artist, r.recording, st.listeners, max({PICK}) AS release_rank,
                                arg_max(r.title, {PICK}) AS title, arg_max(r.durationMs, {PICK}) AS durationMs,
-                               arg_max(r.rg, {PICK}) AS rg, arg_max({PLAIN}, {PICK}) AS plain, arg_max({MIX}, {PICK}) AS mix
+                               arg_max(r.rg, {PICK}) AS rg, arg_max({PLAIN}, {PICK}) AS plain, arg_max({MIX}, {PICK}) AS mix,
+                               {is_canon_expr}
                         FROM recordings r
                         JOIN summaries s ON s.rg = r.rg
-                        JOIN recording_stats st ON st.recording = r.recording
+                        {canon_join}
+                        {stats_join}
                         WHERE NOT s.bootlegOnly AND r.artist IS NOT NULL AND length(trim(coalesce(r.title, ''))) > 0
                         GROUP BY r.artist, r.recording, st.listeners
                     )
