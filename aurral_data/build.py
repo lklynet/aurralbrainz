@@ -345,6 +345,149 @@ def canonical_release(releases: list[dict]) -> dict:
         release_date(release.get("releasedate")) or "9999", release.get("id") or ""))
 
 
+ARTIST_RELATIONS_LIMIT = 40
+RECORDING_CREDITS_LIMIT = 20
+RECORDING_RELATIONS_LIMIT = 10
+ARTIST_RELATION_ORDER = {"member": 0, "memberOf": 1, "subgroup": 2, "parentGroup": 3, "collaboration": 4}
+CREDIT_ROLE_ORDER = {
+    "producer": 0,
+    "co-producer": 1,
+    "executive producer": 2,
+    "writer": 3,
+    "composer": 4,
+    "lyricist": 5,
+    "arranger": 6,
+    "mix": 7,
+    "mastering": 8,
+    "recording": 9,
+    "engineer": 10,
+    "vocal": 11,
+    "instrument": 12,
+}
+
+
+def normalize_artist_relations(raw) -> list[dict]:
+    merged: dict[tuple[str, str], dict] = {}
+    for item in raw or ():
+        if not isinstance(item, dict):
+            continue
+        rid = clean(item.get("id"))
+        name = clean(item.get("name"))
+        rel = clean(item.get("relation"))
+        if not rid or not name or rel not in ARTIST_RELATION_ORDER:
+            continue
+        key = (rel, rid)
+        attrs = clean_list(item.get("attributes"))
+        begin_year = item.get("beginYear")
+        end_year = item.get("endYear")
+        ended = bool(item.get("ended"))
+        existing = merged.get(key)
+        if existing is None:
+            entry: dict = {"id": rid, "name": name, "relation": rel}
+            if attrs:
+                entry["attributes"] = attrs
+            if isinstance(begin_year, int):
+                entry["beginYear"] = begin_year
+            if isinstance(end_year, int):
+                entry["endYear"] = end_year
+            if ended:
+                entry["ended"] = True
+            merged[key] = entry
+        else:
+            if attrs:
+                existing["attributes"] = sorted(set(existing.get("attributes", ())) | set(attrs))
+            if not ended and existing.get("ended"):
+                existing.pop("ended", None)
+    ordered = sorted(
+        merged.values(),
+        key=lambda e: (
+            ARTIST_RELATION_ORDER[e["relation"]],
+            1 if e.get("ended") else 0,
+            e["name"].lower(),
+            e["id"],
+        ),
+    )
+    return ordered[:ARTIST_RELATIONS_LIMIT]
+
+
+def normalize_recording_credits(raw, names: dict[str, str], local: dict[str, str]) -> dict[str, list[dict]]:
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, list[dict]] = {}
+    for rec_id, entries in sorted(raw.items()):
+        rid = clean(rec_id)
+        if not rid or not isinstance(entries, list):
+            continue
+        merged: dict[tuple[str, str], dict] = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            role = clean(item.get("role"))
+            aid = clean(item.get("artistId"))
+            aname = clean(item.get("artistName"))
+            if not aid or not aname or role not in CREDIT_ROLE_ORDER:
+                continue
+            resolved_name, _ = preferred_name(aname, names.get(aid), local.get(aid))
+            attrs = clean_list(item.get("attributes"))
+            key = (role, aid)
+            existing = merged.get(key)
+            if existing is None:
+                credit: dict = {"role": role, "artistId": aid, "artistName": resolved_name or aname}
+                if attrs:
+                    credit["attributes"] = attrs
+                merged[key] = credit
+            elif attrs:
+                existing["attributes"] = sorted(set(existing.get("attributes", ())) | set(attrs))
+        ordered = sorted(
+            merged.values(),
+            key=lambda c: (CREDIT_ROLE_ORDER[c["role"]], c["artistName"].lower(), c["artistId"]),
+        )[:RECORDING_CREDITS_LIMIT]
+        if ordered:
+            result[rid] = ordered
+    return result
+
+
+def normalize_recording_relations(raw, names: dict[str, str], local: dict[str, str]) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, dict] = {}
+    for rec_id, entry in sorted(raw.items()):
+        rid = clean(rec_id)
+        if not rid or not isinstance(entry, dict):
+            continue
+        normalized: dict = {}
+        for kind in ("samples", "sampledBy", "remixOf"):
+            seen: dict[str, dict] = {}
+            for item in entry.get(kind) or ():
+                if not isinstance(item, dict):
+                    continue
+                target_id = clean(item.get("recordingId"))
+                title = clean(item.get("title"))
+                if not target_id or not title or target_id in seen:
+                    continue
+                aid = clean(item.get("artistId")) or None
+                aname = clean(item.get("artistName"))
+                if aid and aname:
+                    resolved, _ = preferred_name(aname, names.get(aid), local.get(aid))
+                    aname = resolved or aname
+                seen[target_id] = {
+                    "recordingId": target_id,
+                    "title": title,
+                    "artistId": aid,
+                    "artistName": aname,
+                }
+            if seen:
+                normalized[kind] = sorted(
+                    seen.values(),
+                    key=lambda x: (x["title"].lower(), x["recordingId"]),
+                )[:RECORDING_RELATIONS_LIMIT]
+        if entry.get("isCover"):
+            normalized["isCover"] = True
+        if normalized:
+            result[rid] = normalized
+    return result
+
+
 def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
     merged: list[str] = []
     count = 0
@@ -352,6 +495,7 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
         artist_image = best_artist_image(images(artist.get("images")))
         resolved_name, extra_aliases = preferred_name(artist.get("artistname"), artist.get("englishname"))
         aliases = clean_list([*(artist.get("artistaliases") or []), *extra_aliases])
+        relations = normalize_artist_relations(artist.get("Relations") or artist.get("relations"))
         core = {
             "id": artist["id"], "name": resolved_name,
             "sortName": clean(artist.get("sortname") or resolved_name),
@@ -361,6 +505,8 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
             "images": single_artist_images(artist_image), "links": links(artist.get("links")), "rating": rating(artist.get("rating")),
             "oldIds": clean_list(artist.get("oldids")),
         }
+        if relations:
+            core["relations"] = relations
         merged.extend(core["oldIds"])
         out["core"].write({"id": artist["id"], "name": core["name"], "image": artist_image,
                            "genres": core["genres"], "doc": json.dumps(core, ensure_ascii=False)})
@@ -883,7 +1029,7 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
         if release_labels:
             release_doc["labels"] = release_labels
         releases.append(release_doc)
-    return {
+    doc = {
         "id": album["id"], "title": resolved_title,
         "artistId": clean(album.get("artistid")) or (artists[0]["id"] if artists else None), "artists": artists,
         "type": clean(album.get("type")) or "Album", "secondaryTypes": clean_list(album.get("secondarytypes")),
@@ -893,6 +1039,13 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
         "artworkLinks": clean_list(canonical_release(album.get("releases") or []).get("artworklinks")),
         "releases": releases, "rating": rating(album.get("rating")),
     }
+    rec_credits = normalize_recording_credits(album.get("recordingCredits"), names, local)
+    if rec_credits:
+        doc["recordingCredits"] = rec_credits
+    rec_relations = normalize_recording_relations(album.get("recordingRelations"), names, local)
+    if rec_relations:
+        doc["recordingRelations"] = rec_relations
+    return doc
 
 
 def publish_albums(publisher: Publisher, only: set[str] | None) -> None:

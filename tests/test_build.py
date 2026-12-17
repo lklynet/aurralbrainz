@@ -669,6 +669,72 @@ class BuildChurnTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_artist_relations_and_album_liner_notes(self):
+        rels = self.build.normalize_artist_relations([
+            {"id": mbid(2), "name": "Thom Yorke", "relation": "member", "attributes": ["vocals"], "beginYear": 1985},
+            {"id": mbid(2), "name": "Thom Yorke", "relation": "member", "attributes": ["guitar"], "ended": True},
+            {"id": mbid(3), "name": "Atoms for Peace", "relation": "memberOf"},
+            {"id": mbid(4), "name": "Ignored", "relation": "unknown-type"},
+        ])
+        self.assertEqual(
+            rels,
+            [
+                {"id": mbid(2), "name": "Thom Yorke", "relation": "member", "attributes": ["guitar", "vocals"], "beginYear": 1985},
+                {"id": mbid(3), "name": "Atoms for Peace", "relation": "memberOf"},
+            ],
+        )
+
+        doc = self.build.album_document(
+            {
+                "id": mbid(100),
+                "title": "OK Computer",
+                "artistid": mbid(1),
+                "artists": [{"id": mbid(1), "artistname": "Radiohead", "sortname": "Radiohead"}],
+                "releases": [],
+                "recordingCredits": {
+                    mbid(50): [
+                        {"role": "instrument", "artistId": mbid(2), "artistName": "Jonny Greenwood", "attributes": ["guitar"]},
+                        {"role": "producer", "artistId": mbid(3), "artistName": "Nigel Godrich"},
+                        {"role": "producer", "artistId": mbid(3), "artistName": "Nigel Godrich", "attributes": ["co"]},
+                        {"role": "unsupported", "artistId": mbid(4), "artistName": "Nope"},
+                    ]
+                },
+                "recordingRelations": {
+                    mbid(50): {
+                        "samples": [
+                            {"recordingId": mbid(60), "title": "Airbag Sample", "artistId": mbid(5), "artistName": "Sample Artist"},
+                            {"recordingId": mbid(60), "title": "Airbag Sample", "artistId": mbid(5), "artistName": "Sample Artist"},
+                        ],
+                        "isCover": True,
+                    }
+                },
+            },
+            names={},
+        )
+        self.assertEqual(
+            doc["recordingCredits"][mbid(50)],
+            [
+                {"role": "producer", "artistId": mbid(3), "artistName": "Nigel Godrich", "attributes": ["co"]},
+                {"role": "instrument", "artistId": mbid(2), "artistName": "Jonny Greenwood", "attributes": ["guitar"]},
+            ],
+        )
+        self.assertEqual(
+            doc["recordingRelations"][mbid(50)],
+            {
+                "samples": [
+                    {"recordingId": mbid(60), "title": "Airbag Sample", "artistId": mbid(5), "artistName": "Sample Artist"}
+                ],
+                "isCover": True,
+            },
+        )
+
+        plain = self.build.album_document(
+            {"id": mbid(101), "title": "Plain", "artistid": mbid(1), "artists": [], "releases": []},
+            names={},
+        )
+        self.assertNotIn("recordingCredits", plain)
+        self.assertNotIn("recordingRelations", plain)
+
 
 if __name__ == "__main__":
     unittest.main()
