@@ -530,7 +530,8 @@ class EditorialV2Test(unittest.TestCase):
             "moods": ["nocturnal", "dark"],
             "moments": ["late-night"],
         }]
-        with mock.patch.object(curate_worlds, "call_llm", return_value=fake_resp):
+        import world_curator
+        with mock.patch.object(world_curator, "call_llm", return_value=fake_resp):
             accepted, rejected = curate_worlds.curate_evidence(
                 ev, cat, url="https://example.invalid", api_key="test", model="test"
             )
@@ -703,6 +704,87 @@ class EditorialV2Test(unittest.TestCase):
 
     def test_louvain_communities_handles_empty_graph(self):
         self.assertEqual(louvain_communities([]), [])
+
+    def test_auto_curate_worlds_names_pending_persists_and_survives_errors(self):
+        from unittest import mock
+        import os
+        import urllib.error
+        from editorial_generators import EditorialItem
+        import world_curator
+
+        evidence_path = self.dir / "worlds_evidence.jsonl"
+        catalog_path = self.dir / "live_worlds_catalog.json"
+        evidence_path.write_text(
+            json.dumps({
+                "id": "world-abc1234567",
+                "coreIds": [uid(1), uid(2)],
+                "topArtists": ["Geordie Greep", "Geese", "Squid"],
+                "topTracks": ["Geordie Greep - Holy, Holy"],
+                "topGenres": ["indie-rock", "post-punk"],
+                "era": [2020, 2025],
+                "region": "London",
+                "suggestedChannels": ["indie-alternative"],
+                "suggestedMoods": ["energetic"],
+            }) + "\n",
+            encoding="utf-8",
+        )
+        item = EditorialItem(
+            id="world-abc1234567",
+            name="2020s Indie Rock Scene",
+            description="Fallback description.",
+            archetype="scene",
+            tier=1,
+            channels=["indie-alternative"],
+            tracks=[],
+        )
+
+        env = {
+            "EDITORIAL_LLM_URL": "https://example.test/v1/chat/completions",
+            "EDITORIAL_LLM_API_KEY": "test-key",
+            "EDITORIAL_LLM_MODEL": "test-model",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(world_curator, "call_llm", side_effect=urllib.error.URLError("offline")):
+                accepted, rejected = world_curator.auto_curate_worlds(
+                    evidence_path, catalog_path, [item], seed_path=None
+                )
+            self.assertEqual((accepted, rejected), (0, 0))
+            self.assertEqual(item.name, "2020s Indie Rock Scene")
+
+            fake_response = [{
+                "id": "world-abc1234567",
+                "name": "Windmill Afterhours",
+                "description": "Angular South London post-punk and wild guitar turns.",
+                "channels": ["indie-alternative"],
+                "moods": ["energetic"],
+                "moments": ["late-night"],
+            }]
+            with mock.patch.object(world_curator, "call_llm", return_value=fake_response):
+                accepted_dup, rejected_dup = world_curator.auto_curate_worlds(
+                    evidence_path,
+                    catalog_path,
+                    [item],
+                    seed_path=None,
+                    taken_names={"Windmill Afterhours"},
+                )
+            self.assertEqual((accepted_dup, rejected_dup), (0, 1))
+            self.assertEqual(item.name, "2020s Indie Rock Scene")
+
+            with mock.patch.object(world_curator, "call_llm", return_value=fake_response) as mocked:
+                accepted, rejected = world_curator.auto_curate_worlds(
+                    evidence_path, catalog_path, [item], seed_path=None
+                )
+                self.assertEqual((accepted, rejected), (1, 0))
+                self.assertEqual(item.name, "Windmill Afterhours")
+                self.assertEqual(item.description, "Angular South London post-punk and wild guitar turns.")
+                self.assertEqual(item.moments, ["late-night"])
+                self.assertTrue(catalog_path.exists())
+
+                accepted2, _ = world_curator.auto_curate_worlds(
+                    evidence_path, catalog_path, [item], seed_path=None
+                )
+                self.assertEqual(accepted2, 0)
+                self.assertEqual(mocked.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,11 @@ import os
 import re
 import subprocess
 import tarfile
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,7 +16,9 @@ import duckdb
 
 from acoustic import AUDIO_DIMS
 
+DEFAULT_DUMP_URL = "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/"
 UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
+SHARD_LINK_RE = re.compile(r'href="([^"]+\.tar\.zst)"', re.I)
 
 FIELD_PATHS = (
     ("danceable", "danceability", "danceable"),
@@ -149,7 +155,7 @@ def merge_shards(shards: list[Path], target: Path) -> int:
     if not shards:
         raise ValueError("No AcousticBrainz shards to merge")
     con = duckdb.connect(":memory:")
-    files = [str(p) for p in shards]
+    files = [str(p) for p in sorted(shards)]
     weighted = ", ".join(
         f"(sum({dim} * submissions) / sum(submissions))::FLOAT AS {dim}" for dim in AUDIO_DIMS
     )
@@ -171,34 +177,122 @@ def merge_shards(shards: list[Path], target: Path) -> int:
     return int(count)
 
 
-def ingest_sources(sources: list[Path], target: Path, tmp_dir: Path) -> int:
+def list_dump_urls(dump_url: str = DEFAULT_DUMP_URL) -> list[str]:
+    req = urllib.request.Request(dump_url, headers={"User-Agent": "aurral-data"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        html = resp.read().decode("utf-8", errors="replace")
+    names = sorted(set(SHARD_LINK_RE.findall(html)))
+    return [urllib.parse.urljoin(dump_url, name) for name in names]
+
+
+def _download_file(url: str, dest: Path, retries: int = 3) -> None:
+    part = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "aurral-data"})
+            with urllib.request.urlopen(req, timeout=300) as resp, part.open("wb") as out:
+                while chunk := resp.read(1024 * 1024):
+                    out.write(chunk)
+            part.replace(dest)
+            return
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if part.exists():
+                part.unlink()
+            if attempt == retries:
+                raise
+            time.sleep(attempt * 5)
+
+
+def _process_one_url(idx: int, total_shards: int, url: str, shard_out: Path, scratch_dir: Path) -> tuple[Path | None, int]:
+    if shard_out.exists() and shard_out.stat().st_size > 0:
+        return shard_out, -1
+    name = Path(url.split("?", 1)[0]).name or f"shard-{idx:03d}.tar.zst"
+    archive_path = scratch_dir / f"{idx:03d}-{name}"
+    try:
+        _download_file(url, archive_path)
+        rows = parse_source_to_parquet(archive_path, shard_out)
+        print(f"ab_moods: shard {idx + 1}/{total_shards} ({name}) -> {rows} submissions", flush=True)
+        return (shard_out if rows > 0 else None), rows
+    finally:
+        if archive_path.exists():
+            archive_path.unlink()
+
+
+def _process_one_source(idx: int, source: Path, shard_out: Path) -> tuple[Path | None, int]:
+    if shard_out.exists() and shard_out.stat().st_size > 0:
+        return shard_out, -1
+    rows = parse_source_to_parquet(source, shard_out)
+    return (shard_out if rows > 0 else None), rows
+
+
+def ingest_sources(
+    sources: list[Path],
+    target: Path,
+    tmp_dir: Path,
+    *,
+    shards_dir: Path | None = None,
+    workers: int = 1,
+) -> int:
     tmp_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=tmp_dir) as scratch:
-        shard_dir = Path(scratch)
+        out_dir = shards_dir if shards_dir is not None else Path(scratch)
+        out_dir.mkdir(parents=True, exist_ok=True)
         shard_files: list[Path] = []
-        for idx, source in enumerate(sources):
-            shard_out = shard_dir / f"shard-{idx:03d}.parquet"
-            if parse_source_to_parquet(source, shard_out) > 0:
-                shard_files.append(shard_out)
+        if workers <= 1 or len(sources) <= 1:
+            for idx, source in enumerate(sources):
+                shard_out, _ = _process_one_source(idx, source, out_dir / f"shard-{idx:03d}.parquet")
+                if shard_out is not None:
+                    shard_files.append(shard_out)
+        else:
+            with ProcessPoolExecutor(max_workers=min(workers, len(sources))) as pool:
+                futures = [
+                    pool.submit(_process_one_source, idx, source, out_dir / f"shard-{idx:03d}.parquet")
+                    for idx, source in enumerate(sources)
+                ]
+                for fut in as_completed(futures):
+                    shard_out, _ = fut.result()
+                    if shard_out is not None:
+                        shard_files.append(shard_out)
         return merge_shards(shard_files, target)
 
 
-def ingest_urls(urls: list[str], target: Path, tmp_dir: Path) -> int:
+def ingest_urls(
+    urls: list[str],
+    target: Path,
+    tmp_dir: Path,
+    *,
+    shards_dir: Path | None = None,
+    workers: int = 1,
+) -> int:
     tmp_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=tmp_dir) as scratch:
         scratch_path = Path(scratch)
+        out_dir = shards_dir if shards_dir is not None else scratch_path
+        out_dir.mkdir(parents=True, exist_ok=True)
         shard_files: list[Path] = []
-        for idx, url in enumerate(urls):
-            name = Path(url.split("?", 1)[0]).name or f"shard-{idx}.tar.zst"
-            archive_path = scratch_path / name
-            shard_out = scratch_path / f"shard-{idx:03d}.parquet"
-            try:
-                urllib.request.urlretrieve(url, archive_path)
-                if parse_source_to_parquet(archive_path, shard_out) > 0:
+        total_shards = len(urls)
+        if workers <= 1 or total_shards <= 1:
+            for idx, url in enumerate(urls):
+                shard_out, _ = _process_one_url(idx, total_shards, url, out_dir / f"shard-{idx:03d}.parquet", scratch_path)
+                if shard_out is not None:
                     shard_files.append(shard_out)
-            finally:
-                if archive_path.exists():
-                    archive_path.unlink()
+        else:
+            with ProcessPoolExecutor(max_workers=min(workers, total_shards)) as pool:
+                futures = [
+                    pool.submit(
+                        _process_one_url,
+                        idx,
+                        total_shards,
+                        url,
+                        out_dir / f"shard-{idx:03d}.parquet",
+                        scratch_path,
+                    )
+                    for idx, url in enumerate(urls)
+                ]
+                for fut in as_completed(futures):
+                    shard_out, _ = fut.result()
+                    if shard_out is not None:
+                        shard_files.append(shard_out)
         return merge_shards(shard_files, target)
 
 
@@ -207,17 +301,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stream AcousticBrainz highlevel archives into ab_moods.parquet.")
     parser.add_argument("--input", type=Path, nargs="*", default=[])
     parser.add_argument("--urls-file", type=Path, default=None)
+    parser.add_argument("--dump-url", type=str, default=None)
+    parser.add_argument("--shards-dir", type=Path, default=None)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--output", type=Path, default=default_work / "ab_moods.parquet")
     parser.add_argument("--tmp-dir", type=Path, default=default_work / "tmp")
     args = parser.parse_args()
 
-    if args.urls_file:
+    if args.dump_url:
+        urls = list_dump_urls(args.dump_url)
+        count = ingest_urls(urls, args.output, args.tmp_dir, shards_dir=args.shards_dir, workers=args.workers)
+    elif args.urls_file:
         urls = [line.strip() for line in args.urls_file.read_text().splitlines() if line.strip() and not line.startswith("#")]
-        count = ingest_urls(urls, args.output, args.tmp_dir)
+        count = ingest_urls(urls, args.output, args.tmp_dir, shards_dir=args.shards_dir, workers=args.workers)
     elif args.input:
-        count = ingest_sources(args.input, args.output, args.tmp_dir)
+        count = ingest_sources(args.input, args.output, args.tmp_dir, shards_dir=args.shards_dir, workers=args.workers)
     else:
-        parser.error("Provide --input paths or --urls-file")
+        parser.error("Provide --input paths, --urls-file, or --dump-url")
     print(f"ab_moods: wrote {count} recordings to {args.output}")
 
 

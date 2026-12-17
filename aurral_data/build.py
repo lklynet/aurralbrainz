@@ -1205,7 +1205,7 @@ def publish_pool_stats(publisher: Publisher) -> None:
 def backup_state() -> None:
     target = root / "state-backup"
     target.mkdir(exist_ok=True)
-    for name in ("published.db", "search-state.db", "ids.duckdb", "zdict.bin"):
+    for name in ("published.db", "search-state.db", "ids.duckdb", "zdict.bin", "worlds_catalog.json"):
         if not (work / name).exists():
             continue
         part = target / f"{name}.part"
