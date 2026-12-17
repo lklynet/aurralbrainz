@@ -540,6 +540,34 @@ class EditorialV2Test(unittest.TestCase):
         self.assertEqual(saved["worlds"][0]["name"], "South London Static")
         self.assertEqual(saved["worlds"][0]["coreIds"], ["r1", "r2"])
 
+    def test_duration_refresh_keeps_the_current_edition_and_updates_its_version(self):
+        import build
+        from editorial_generators import EditorialItem
+
+        aid, rg, rid = self._insert_track(idx=1, artist_name="Robert John", title="Sad Eyes",
+                                          genres=["Aor"], duration_ms=191000)
+        self.con.execute("CREATE TABLE album_docs (rg UUID, doc VARCHAR)")
+        release = {"status": "Official", "media": [{"position": 1, "format": "CD"}],
+                   "tracks": [{"recordingId": rid, "mediumNumber": 1, "durationMs": 255000}]}
+        self.con.execute("INSERT INTO album_docs VALUES (?, ?)", [rg, json.dumps({"releases": [release]})])
+        pub = MemoryPublisher(self.dir / "published.db")
+        self.addCleanup(pub.close)
+        catalog = EditorialCatalog(pub, date.today(), {})
+        track = {"artistId": aid, "albumId": rg, "recordingId": rid, "durationMs": 191000}
+        catalog.add(EditorialItem("rock", "Rock", "Classic rock", "movement", 1, ["rock"], [track]))
+        catalog.finish()
+        first = pub.docs["editorial"]["playlists"][0]
+        for dry in (True, False, False):
+            pub.dry_run = dry
+            build.refresh_editorial_durations(self.con, pub, ["rock"])
+            updated = pub.docs["editorial"]["playlists"][0]
+            self.assertEqual(updated, {**first, "version": updated["version"]})
+            self.assertEqual(updated["version"][0], "1")
+            self.assertEqual(pub.docs["editorial/rock/1"]["tracks"], [{**track, "durationMs": 255000}])
+            self.assertEqual(pub.docs["editorial-artists/00"]["artists"][aid]["rock"], updated["version"])
+            self.assertEqual(self.con.execute("SELECT durationMs FROM recordings").fetchone()[0],
+                             191000 if dry else 255000)
+
     def test_editorial_catalog_deduplicates_covers_rotates_slots_and_links_related(self):
         recent = self.dir / "recent"
         recent.mkdir()
