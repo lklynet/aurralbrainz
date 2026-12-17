@@ -68,6 +68,7 @@ class MoodRecipe:
     max_year: int | None = None
     acoustic_only: bool = False
     instrumental_only: bool = False
+    female_only: bool = False
     season: str | None = None
     cover_style: str = "mood"
 
@@ -232,9 +233,10 @@ MOOD_RECIPES: tuple[MoodRecipe, ...] = (
         "Cathartic screams, razor guitars, and zero apologies.",
         "mood", 1, ("rock", "indie-alternative", "punk-hardcore"), ("aggressive", "cathartic"), ("rage", "workout"),
         genres=("riot-grrrl", "grunge", "punk-rock", "alternative-rock", "indie-rock", "noise-rock", "art-punk", "pop-punk"),
-        tags=("angry", "rage", "aggressive", "raw", "female vocals", "intense"),
+        tags=("angry", "rage", "aggressive", "raw", "intense", "angst"),
+        exclude_genres=("dream-pop", "bedroom-pop", "chamber-pop", "ambient-pop", "folk-pop", "electropop"),
         anchors=(("Hole", "Violet"), ("Bikini Kill", "Rebel Girl"), ("Alanis Morissette", "You Oughta Know"), ("Fiona Apple", "Criminal"), ("Paramore", "Misery Business")),
-        size=50, cover_style="mood",
+        size=50, female_only=True, cover_style="mood",
     ),
     MoodRecipe(
         "mood-rainy-day", "Rainy Sunday",
