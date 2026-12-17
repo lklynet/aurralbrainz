@@ -209,6 +209,24 @@ function createTestEnv(rateLimitPerMin = 0) {
     Buffer.from("aaaaaaaa222233334444555555555555", "hex"),
     Buffer.from("bbbbbbbb222233334444555555555555", "hex"),
   );
+  idd.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?)").run(
+    "spotify-album:6dVIqQ8qmQ5GBnJ9shOYGE",
+    null,
+    Buffer.from("aaaaaaaa222233334444555555555555", "hex"),
+    Buffer.from("bbbbbbbb222233334444555555555555", "hex"),
+  );
+  idd.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?)").run(
+    "bandcamp-artist:radiohead",
+    null,
+    null,
+    Buffer.from("bbbbbbbb222233334444555555555555", "hex"),
+  );
+  idd.prepare("INSERT INTO upserts VALUES (?, ?, ?, ?)").run(
+    "youtube-track:dQw4w9WgXcQ",
+    Buffer.from("11111111222233334444555555555555", "hex"),
+    Buffer.from("aaaaaaaa222233334444555555555555", "hex"),
+    Buffer.from("bbbbbbbb222233334444555555555555", "hex"),
+  );
   idd.close();
   applyDeltaFile(dir, "ids", idsDelta, 0);
 
@@ -306,11 +324,28 @@ describe("aurral-data origin server", () => {
     assert.equal(legacyJson[0]?.id, "a-1");
     assert.deepEqual(legacyJson[0]?.images, [{ kind: "Poster", url: "https://img/rh.jpg" }]);
 
-    const ids = await fetch(`${baseUrl}/v1/ids?keys=isrc:GBAYE9701371,bad-key`);
+    const ids = await fetch(
+      `${baseUrl}/v1/ids?keys=isrc:GBAYE9701371,spotify-album:6dVIqQ8qmQ5GBnJ9shOYGE,bandcamp-artist:radiohead,youtube-track:dQw4w9WgXcQ,bad-key`,
+    );
     assert.equal(ids.status, 200);
     assert.deepEqual(await ids.json(), {
       ids: {
+        "bandcamp-artist:radiohead": {
+          recordingId: null,
+          albumId: null,
+          artistId: "bbbbbbbb-2222-3333-4444-555555555555",
+        },
         "isrc:GBAYE9701371": {
+          recordingId: "11111111-2222-3333-4444-555555555555",
+          albumId: "aaaaaaaa-2222-3333-4444-555555555555",
+          artistId: "bbbbbbbb-2222-3333-4444-555555555555",
+        },
+        "spotify-album:6dVIqQ8qmQ5GBnJ9shOYGE": {
+          recordingId: null,
+          albumId: "aaaaaaaa-2222-3333-4444-555555555555",
+          artistId: "bbbbbbbb-2222-3333-4444-555555555555",
+        },
+        "youtube-track:dQw4w9WgXcQ": {
           recordingId: "11111111-2222-3333-4444-555555555555",
           albumId: "aaaaaaaa-2222-3333-4444-555555555555",
           artistId: "bbbbbbbb-2222-3333-4444-555555555555",

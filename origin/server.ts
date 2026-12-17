@@ -13,7 +13,8 @@ const FTS_WINDOW = 120;
 const EXACT_WINDOW = 25;
 const MAX_TOKENS = 8;
 const MAX_ID_KEYS = 100;
-const ID_KEY = /^(?:isrc:[A-Z0-9]{12}|deezer-(?:album|artist):\d{1,20})$/;
+const ID_KEY =
+  /^(?:isrc:[A-Z0-9]{12}|(?:deezer|apple|tidal)-(?:album|artist|track):\d{1,20}|spotify-(?:album|artist|track):[A-Za-z0-9]{22}|bandcamp-artist:[a-z0-9][a-z0-9-]{0,62}|bandcamp-(?:album|track):[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9_-]{1,128}|youtube-artist:UC[A-Za-z0-9_-]{22}|youtube-track:[A-Za-z0-9_-]{11})$/;
 
 const DOC_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=86400";
 const FRESH_CACHE_CONTROL = "public, max-age=21600, stale-while-revalidate=86400";
