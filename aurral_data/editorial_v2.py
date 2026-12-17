@@ -245,10 +245,12 @@ class EditorialCatalog:
         if item.valence is not None:
             summary["valence"] = item.valence
 
-        tracks_raw = json.dumps(item.tracks, separators=(",", ":"), ensure_ascii=False)
-        fp_src = f"{item.description}\n{tracks_raw}".encode("utf-8")
+        self.save(window, summary, item.tracks, json.loads(prior[1]).get("version", "") if prior else "")
+
+    def save(self, window: str, summary: dict, tracks: list[dict], prior_version: str) -> None:
+        tracks_raw = json.dumps(tracks, separators=(",", ":"), ensure_ascii=False)
+        fp_src = f"{summary['description']}\n{tracks_raw}".encode("utf-8")
         fingerprint = hashlib.sha256(fp_src).hexdigest()[:16]
-        prior_version = json.loads(prior[1]).get("version", "") if prior else ""
         if prior_version[1:] == fingerprint:
             version = prior_version
         else:
@@ -259,9 +261,9 @@ class EditorialCatalog:
         if not self.publisher.dry_run:
             self.state.execute(
                 "INSERT OR REPLACE INTO editorial_v2_editions VALUES (?, ?, ?, ?)",
-                (item.id, window, json.dumps(summary, ensure_ascii=False), tracks_raw),
+                (summary["id"], window, json.dumps(summary, ensure_ascii=False), tracks_raw),
             )
-        self._stage(summary, item.tracks)
+        self._stage(summary, tracks)
 
     def _stage(self, summary: dict, tracks: list[dict]) -> None:
         key = summary["id"]

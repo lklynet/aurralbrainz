@@ -29,7 +29,7 @@ from songs import songs
 from playlist_pools import genre_pools
 from editorial import Catalog, genre_editions
 from editorial_meta import EditorialMetaPaths, export_editorial_meta
-from editorial_v2 import build_and_publish_editorial_v2
+from editorial_v2 import EditorialCatalog, build_and_publish_editorial_v2
 from themes import calendar_editions, crossovers, holiday_songs
 from timely import timely_editions
 
@@ -373,6 +373,23 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
     return merged
 
 
+RECORDING_FORMAT_RANK = {"Digital Media": 0, "CD": 1}
+
+
+def recording_durations(releases: list[dict]) -> dict[str, int]:
+    best: dict[str, tuple[tuple[bool, int], int]] = {}
+    for release in releases:
+        ranks = {m["position"]: RECORDING_FORMAT_RANK.get(m["format"], 2) for m in release["media"]}
+        for track in release["tracks"]:
+            recording, duration = track["recordingId"], track["durationMs"]
+            if not recording or not duration or duration <= 0:
+                continue
+            rank = (release["status"] != "Official", ranks.get(track["mediumNumber"] or 1, 2))
+            if recording not in best or rank < best[recording][0]:
+                best[recording] = rank, duration
+    return {recording: duration for recording, (_, duration) in best.items()}
+
+
 def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str]) -> list[str]:
     merged: list[str] = []
     recording_aliases_map: dict[str, set[str]] = {}
@@ -393,6 +410,8 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
             "artistId": clean(album.get("artistid")) or (artist_ids[0] if artist_ids else None),
             "artistIds": artist_ids, "bootlegOnly": bootleg_only(statuses),
         })
+        doc = album_document(album, names)
+        durations = recording_durations(doc["releases"])
         credited: set[str] = set()
         seen_recordings: set[str] = set()
         canonical_first = sorted(album.get("releases") or [], key=lambda r: (
@@ -419,14 +438,14 @@ def stage_albums(albums_file: Path, out: dict[str, Writer], names: dict[str, str
                     seen_recordings.add(recording)
                     out["recordings"].write({
                         "recording": recording, "title": resolved_track, "rg": album["id"],
-                        "durationMs": track.get("durationms"), "artist": clean(track.get("artistid")) or None,
+                        "durationMs": durations.get(recording), "artist": clean(track.get("artistid")) or None,
                         "official": clean(release.get("status")) == "Official",
                     })
         for artist in sorted(credited):
             out["credits"].write({"artist": artist, "rg": album["id"]})
         aliases = clean_list(album.get("oldids"))
         merged.extend(aliases)
-        out["album_docs"].write({"rg": album["id"], "doc": json.dumps(album_document(album, names), ensure_ascii=False),
+        out["album_docs"].write({"rg": album["id"], "doc": json.dumps(doc, ensure_ascii=False),
                                  "aliases": aliases})
         count += 1
         if count % 500_000 == 0:
@@ -1008,6 +1027,46 @@ def _has_editorial_source(con: duckdb.DuckDBPyConnection) -> bool:
     return con.execute("SELECT count(*) FROM recordings").fetchone()[0] > 0
 
 
+def refresh_editorial_durations(con: duckdb.DuckDBPyConnection, publisher: Publisher, ids: list[str]) -> None:
+    catalog = EditorialCatalog(publisher, datetime.now(timezone.utc).date(), {})
+    editions = []
+    albums = set()
+    for key in ids:
+        period, summary, raw = publisher.state.execute(
+            "SELECT period, summary, tracks FROM editorial_v2_editions WHERE id = ?", (key,)
+        ).fetchone()
+        tracks = json.loads(raw)
+        editions.append((period, json.loads(summary), tracks))
+        albums.update(t["albumId"] for t in tracks if t.get("albumId"))
+
+    rows = con.execute("""
+        SELECT rg::VARCHAR, doc FROM album_docs WHERE rg IN (SELECT unnest(?::UUID[]))
+    """, [sorted(albums)])
+    durations = {}
+    while batch := rows.fetchmany(50):
+        for rg, doc in batch:
+            durations[rg] = recording_durations(json.loads(doc)["releases"])
+
+    changes = {}
+    for period, summary, tracks in editions:
+        for track in tracks:
+            rg, rid = track.get("albumId"), track["recordingId"]
+            duration = durations.get(rg, {}).get(rid)
+            if duration and duration != track.get("durationMs"):
+                track["durationMs"] = duration
+                changes[rg, rid] = duration
+        catalog.save(period, summary, tracks, summary["version"])
+    log(f"editorial: refreshing {len(changes)} recording durations across {len(ids)} playlists")
+    if changes and not publisher.dry_run:
+        groups, recordings = zip(*changes)
+        con.execute("""
+            UPDATE recordings r SET durationMs = d.ms
+            FROM (SELECT unnest(?::UUID[]) rg, unnest(?::UUID[]) recording, unnest(?::BIGINT[]) ms) d
+            WHERE r.rg = d.rg AND r.recording = d.recording AND r.durationMs IS DISTINCT FROM d.ms
+        """, [groups, recordings, list(changes.values())])
+    catalog.finish()
+
+
 def publish_editorial(publisher: Publisher) -> None:
     counts_path, subgenres_path = asyncio.run(export_genres(work / "genres"))
     exported = asyncio.run(export_editorial_meta(work / "editorial-meta"))
@@ -1424,6 +1483,15 @@ if __name__ == "__main__":
         publish_genres(Publisher(dry_run))
     elif stage == "editorial":
         publish_editorial(Publisher(dry_run))
+    elif stage == "refresh-editorial-durations":
+        directory = Path(sys.argv[2]).read_bytes()
+        publisher = Publisher(dry_run)
+        known = publisher.state.execute("SELECT hash FROM files WHERE key = 'v1/editorial'").fetchone()
+        if known != (hashlib.sha1(directory).hexdigest(),):
+            raise SystemExit("Expected the current published v1/editorial index")
+        with connect() as con:
+            refresh_editorial_durations(con, publisher, [p["id"] for p in json.loads(directory)["playlists"]])
+        publisher.finish(stage)
     elif stage == "fresh":
         publish_fresh(Publisher(dry_run))
     elif stage == "pool-stats":
