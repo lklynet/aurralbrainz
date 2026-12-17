@@ -350,7 +350,7 @@ def build_and_publish_editorial_v2(
     prepare_editorial_views(con)
 
     related = load_related_graph(related_edges_path)
-    audio = load_recording_audio(work_dir / "recording_audio.parquet")
+    audio = load_recording_audio(work_dir / "recording_audio.parquet", con=con)
     artist_images = dict(
         con.execute("SELECT id::VARCHAR, image FROM core WHERE image IS NOT NULL").fetchall()
     )

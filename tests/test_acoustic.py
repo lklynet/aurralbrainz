@@ -84,7 +84,7 @@ class AcousticPipelineTest(unittest.TestCase):
 
     def test_graph_diffusion_propagates_vectors_to_unlabeled_new_releases(self):
         chill_1, chill_2, new_chill = uid(10), uid(11), uid(12)
-        hype_1, new_hype, isolated = uid(20), uid(21), uid(30)
+        hype_1, new_hype, isolated, off_graph = uid(20), uid(21), uid(30), uid(40)
 
         ab_path = self.dir / "ab.parquet"
         edges_path = self.dir / "edges.parquet"
@@ -105,6 +105,10 @@ class AcousticPipelineTest(unittest.TestCase):
             "INSERT INTO ab VALUES (?::UUID, 0.9, 0.05, 0.85, 0.7, 0.5, 0.9, 0.1, 0.1, 0.1, 0.8)",
             [hype_1],
         )
+        con.execute(
+            "INSERT INTO ab VALUES (?::UUID, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5)",
+            [off_graph],
+        )
         con.execute(f"COPY ab TO '{ab_path}' (FORMAT parquet)")
 
         con.execute("CREATE TABLE edges (seed UUID, neighbor UUID, score FLOAT)")
@@ -121,14 +125,22 @@ class AcousticPipelineTest(unittest.TestCase):
         con.close()
 
         written = diffuse_audio(ab_path, edges_path, out_path)
-        self.assertEqual(written, 5)
+        self.assertEqual(written, 6)
 
         vecs = load_recording_audio(out_path)
         self.assertIn(new_chill, vecs)
         self.assertIn(new_hype, vecs)
+        self.assertIn(off_graph, vecs)
         self.assertNotIn(isolated, vecs)
         self.assertGreater(vecs[new_chill][6], 0.8)
         self.assertGreater(vecs[new_hype][2], 0.75)
+
+        filter_con = duckdb.connect(":memory:")
+        filter_con.execute("CREATE TEMP TABLE editorial_tracks (recording UUID)")
+        filter_con.executemany("INSERT INTO editorial_tracks VALUES (?::UUID)", [(new_chill,), (off_graph,)])
+        filtered = load_recording_audio(out_path, con=filter_con)
+        filter_con.close()
+        self.assertEqual(set(filtered), {new_chill, off_graph})
 
         e_chill, _ = energy_valence(vecs[new_chill])
         e_hype, _ = energy_valence(vecs[new_hype])

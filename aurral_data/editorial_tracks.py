@@ -216,18 +216,31 @@ def load_related_graph(path: Path | None, min_score: float = 0.05) -> dict[str, 
     return graph
 
 
-def load_recording_audio(path: Path | None) -> dict[str, tuple[float, ...]]:
+def load_recording_audio(
+    path: Path | None,
+    con: duckdb.DuckDBPyConnection | None = None,
+) -> dict[str, tuple[float, ...]]:
     if path is None or not path.exists():
         return {}
-    con = duckdb.connect()
-    try:
-        cols = ", ".join(AUDIO_DIMS)
+    cols = ", ".join(f"a.{dim}" for dim in AUDIO_DIMS)
+    if con is not None:
         rows = con.execute(
-            f"SELECT recording::VARCHAR, {cols} FROM read_parquet(?)",
+            f"""
+            SELECT a.recording::VARCHAR, {cols}
+            FROM read_parquet(?) a
+            SEMI JOIN editorial_tracks t ON a.recording = t.recording
+            """,
+            [str(path)],
+        ).fetchall()
+        return {row[0]: tuple(float(v) for v in row[1:]) for row in rows}
+    local = duckdb.connect()
+    try:
+        rows = local.execute(
+            f"SELECT a.recording::VARCHAR, {cols} FROM read_parquet(?) a",
             [str(path)],
         ).fetchall()
     finally:
-        con.close()
+        local.close()
     return {row[0]: tuple(float(v) for v in row[1:]) for row in rows}
 
 
