@@ -694,6 +694,77 @@ class EditorialV2Test(unittest.TestCase):
     def test_louvain_communities_handles_empty_graph(self):
         self.assertEqual(louvain_communities([]), [])
 
+    def test_cached_edition_refreshes_metadata_without_rotating_tracks(self):
+        from editorial_generators import EditorialItem
+        from editorial_v2 import EditorialCatalog
+
+        pub = MemoryPublisher(self.dir / "published.db")
+        self.addCleanup(pub.close)
+        day = date(2026, 4, 15)
+        tracks_v1 = [
+            {
+                "recordingId": uid(9001),
+                "title": "Frozen Track",
+                "artistId": uid(9002),
+                "artistName": "Artist One",
+                "albumId": uid(9003),
+                "albumTitle": "Album One",
+                "cover": "https://img/1.jpg",
+                "durationMs": 200_000,
+                "year": 2024,
+            }
+        ]
+        tracks_v2 = [
+            {
+                "recordingId": uid(9011),
+                "title": "Different Track",
+                "artistId": uid(9012),
+                "artistName": "Artist Two",
+                "albumId": uid(9013),
+                "albumTitle": "Album Two",
+                "cover": "https://img/2.jpg",
+                "durationMs": 210_000,
+                "year": 2024,
+            }
+        ]
+
+        cat1 = EditorialCatalog(pub, day, {})
+        cat1.add(EditorialItem(
+            id="world-test1234",
+            name="2020s Indie Scene",
+            description="Old fallback description.",
+            archetype="scene",
+            tier=1,
+            channels=["indie-alternative"],
+            tracks=tracks_v1,
+            rotation_kind="weekly",
+        ))
+        cat1.finish()
+
+        cat2 = EditorialCatalog(pub, day, {})
+        cat2.add(EditorialItem(
+            id="world-test1234",
+            name="Windmill Weirdos",
+            description="Wild genre turns and theatrical post-punk.",
+            archetype="scene",
+            tier=1,
+            channels=["indie-alternative"],
+            moods=["raw"],
+            moments=["late-night"],
+            energy=74,
+            valence=48,
+            tracks=tracks_v2,
+            rotation_kind="weekly",
+        ))
+        cat2.finish()
+
+        entry = cat2.entries["world-test1234"]
+        self.assertEqual(entry["name"], "Windmill Weirdos")
+        self.assertEqual(entry["description"], "Wild genre turns and theatrical post-punk.")
+        self.assertEqual(entry["energy"], 74)
+        self.assertEqual(entry["valence"], 48)
+        self.assertEqual([t["recordingId"] for t in cat2.tracks_by_id["world-test1234"]], [uid(9001)])
+
 
 if __name__ == "__main__":
     unittest.main()

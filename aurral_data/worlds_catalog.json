@@ -191,6 +191,70 @@
       ]
     },
     {
+      "id": "world-0600b058d3",
+      "name": "Velvet Art-Pop",
+      "description": "Hushed vocals, deep sub-bass, and lush atmospheric indie drama.",
+      "channels": [
+        "indie-alternative",
+        "electronic"
+      ],
+      "moods": [
+        "dreamy",
+        "nocturnal"
+      ],
+      "moments": [
+        "late-night",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "57058425-019a-4df9-a9aa-bbc5fb649df2",
+        "65af6bac-56af-4744-aa8a-8f7a8605b2c1",
+        "2bb5ebd2-9256-41da-823e-1aae814b9779",
+        "dc560042-7986-4fd7-b162-a6cc6f5d630d",
+        "1fe95b43-8fe9-442f-858b-ed50683a25ef",
+        "2f7058c3-6511-43c2-8efa-71e83c4fb74a",
+        "c72e9930-4cbc-4f69-aece-de2d966dc108",
+        "097d9d84-7619-4921-a5ab-f2cc25bce757",
+        "60755f19-035a-45de-80f7-02aa11d48064",
+        "6ee29bf3-3f28-427f-af15-ff002997d96c",
+        "1ace22c4-52b2-4397-842d-04b472a5717e",
+        "8d8662aa-f1b0-4210-a873-12afc35c1a5d",
+        "12973134-6e35-470c-a529-09ec86c949a1",
+        "a0d30a91-1c9c-46a3-8633-392e2240db5d",
+        "f6d63255-3bc2-42e3-8f71-02991fe793b0",
+        "90fa7b0b-beb0-4671-9afe-946e645aa48a",
+        "aebd2779-97b4-441b-9850-01ad5d5b8cce",
+        "b8658bb1-3ae4-4688-8f8e-4c68abbe4c3e",
+        "324f3e43-a623-4360-b5cb-14eac1925488",
+        "7a035d05-8c86-4f28-8368-4bc3801263bd",
+        "48e0c660-4141-41f8-a571-5d5d7e393b86",
+        "8b79d179-d8e0-45d4-9225-43fb12f76211",
+        "27be8364-5ff5-4df2-a6af-f3a8e21c1063",
+        "80c8160f-e86c-4d50-afb8-ca2efec80029",
+        "1211a5e5-3615-4ddc-b5c7-dc24d84ba51a",
+        "82be2644-fa7f-4cd7-a3d4-f87552d87940",
+        "b60ec60d-6e19-4951-bf79-5401a9ed7a12",
+        "35871c21-0424-4a5d-8609-857130a97438",
+        "ea86e666-5727-4d94-997f-cfe10e42824b",
+        "47269149-9de9-46dc-8405-e9b5f07ea620"
+      ],
+      "topArtists": [
+        "The xx",
+        "Grizzly Bear",
+        "James Blake",
+        "Kate Bush",
+        "Bat for Lashes",
+        "MØL",
+        "Chromatics",
+        "Oathbreaker",
+        "Lykke Li",
+        "Godspeed You! Black Emperor",
+        "Rolo Tomassi",
+        "Rome"
+      ]
+    },
+    {
       "id": "world-082d0198da",
       "name": "Black Eyeliner Club",
       "description": "Icy basslines, dramatic vocals, and cavernous goth and post-punk classics.",
@@ -251,6 +315,70 @@
         "Intelligency",
         "Bragolin",
         "She Past Away"
+      ]
+    },
+    {
+      "id": "world-0b6df2742f",
+      "name": "Avant-Pop Visionaries",
+      "description": "Fearless vocals, wild electronics, and boundary-breaking art pop.",
+      "channels": [
+        "pop",
+        "electronic"
+      ],
+      "moods": [
+        "atmospheric",
+        "dreamy"
+      ],
+      "moments": [
+        "late-night",
+        "focus"
+      ],
+      "region": null,
+      "coreIds": [
+        "a616960a-4327-4359-82b0-4692417ee4a5",
+        "46ccedd5-8800-4daf-b2c6-4fcd4bf47d74",
+        "5a429ce3-56b6-4896-a552-eb6d4b672437",
+        "9d9b1536-28ba-46c5-b794-262abc32208b",
+        "27f8ff45-675c-47e3-a17c-f92d6fdb5794",
+        "54409b5c-ddfc-40b5-8a62-0b1606122585",
+        "3ffa5562-21a4-4ea1-9b3d-1b28c895fc4f",
+        "4a768d75-8476-4a1c-82c3-c2bd4fb4f6ee",
+        "e65ddfe1-8b2c-492f-a734-dafaa3cc7322",
+        "d6b88e5e-4449-4f2a-a4f6-4a3b1067b0fe",
+        "9b5615be-9e49-4364-a990-540bf55f1204",
+        "00b07689-ec4c-4773-94ce-06f3d198431e",
+        "c6caff20-ec63-44f8-9011-ee88f2690f57",
+        "3ce2791f-6a02-4e7b-a688-e0fa4217e71b",
+        "097d9d84-7619-4921-a5ab-f2cc25bce757",
+        "76d21eda-d41f-4c14-a646-95517ffe0fe0",
+        "5529b2a1-16e0-42c3-ad6b-021c493e4d5d",
+        "7b8fb58b-833b-4edc-9829-280dbd296b60",
+        "083b56f6-4fe6-4ff7-900b-f9e009404151",
+        "7a57a542-dea8-46b3-98e7-07736f02fccd",
+        "94db0c98-33d8-4348-8a15-cdf299b25b25",
+        "c7599930-a2a7-4c04-a40d-ecee4066eb19",
+        "cf2038f5-1050-47d4-b3b1-c0b7a9294d2d",
+        "5c19fc6c-40bb-4eed-8a1a-9ca33e0c481a",
+        "fe767895-6882-46b0-9d07-3e5b3902d8f1",
+        "89f6db5b-d2b4-49d0-8bea-94d7cf18a130",
+        "897c585f-c0ed-4ea2-ad20-457ed9e1c0cc",
+        "d77f0e2e-ba44-47f9-b436-621017b2b1c8",
+        "3ac42f3e-8e21-44e4-b141-ca00a73103ec",
+        "8e7e59b4-ae49-4b90-9597-83e4ec0cf635"
+      ],
+      "topArtists": [
+        "Grimes",
+        "Björk",
+        "FKA twigs",
+        "Iron & Wine",
+        "Janelle Monáe",
+        "Kate Bush",
+        "Lauv",
+        "Sky Ferreira",
+        "Melanie Martinez",
+        "ANOHNI",
+        "Sevdaliza",
+        "MØ"
       ]
     },
     {
@@ -381,6 +509,70 @@
       ]
     },
     {
+      "id": "world-14b1e130be",
+      "name": "Boss Fight EDM",
+      "description": "Chiptune drops, hyper-melodic dubstep, and high-score gaming energy.",
+      "channels": [
+        "electronic",
+        "dance-club"
+      ],
+      "moods": [
+        "energetic",
+        "euphoric"
+      ],
+      "moments": [
+        "workout",
+        "focus"
+      ],
+      "region": null,
+      "coreIds": [
+        "8371cc01-c0af-4440-98f4-a41980e73c95",
+        "e0bcaf69-0d2e-4c5b-8ffb-b043a7f3907a",
+        "2ac2494e-87ac-402b-86ef-28643c6507c3",
+        "6cd2449b-4929-4290-98d8-2946e53c2e30",
+        "aaad5047-25a6-4344-95cd-e024dd7a36e8",
+        "37c21b2b-86c8-4f76-a237-6711a5b36fc4",
+        "aad75199-d802-4453-bbb9-3df1f0416bc5",
+        "e6334c92-d03e-4ca1-91a7-2fe8c29a1c6b",
+        "60919b3a-9825-41c3-9b79-925ace0739de",
+        "9343eeec-9ebd-418d-aa6c-a9ed46715162",
+        "fc2cf5a3-b6e7-463d-9282-859ca91c8fa3",
+        "a726dae7-df0f-4f3c-afd6-da525555bcae",
+        "851288af-23c4-409e-b501-bc4e618fb70e",
+        "68a34911-ce70-4278-9a35-b206f61b3153",
+        "50b82820-212f-47ae-9ac8-0ce8616e9b81",
+        "e4ab214c-4a23-4f1f-83af-9d8e0d79b0f5",
+        "e23b6c11-8163-44d9-afb5-535d0e5a78a5",
+        "465ab549-e36c-4ca0-af6f-1f91dc096e75",
+        "16fd325b-4d92-40f0-a13d-e18e48e4a2ec",
+        "15820a53-7693-4041-84c1-b29e95a512c1",
+        "be4b4f9c-faca-4140-896e-d76087fcbfef",
+        "d36dd214-5d3e-4577-a60c-a11d2eab351e",
+        "9d881709-6a91-48e3-89e7-b230b55e0b8a",
+        "1d8e73a4-ca79-4e8e-afea-b0779af3f3e5",
+        "e0f10be7-6a60-47c5-a24c-e631838de62a",
+        "37c87600-11a9-4c7d-bbdc-35707f06eefb",
+        "0a5b54a8-14e3-46f0-9b43-acea33772270",
+        "4ff74451-497e-4bf8-bf53-70ca91eb848a",
+        "a0e85691-7f5d-4deb-a197-413b6f00f06e",
+        "d597a58d-199b-460f-9156-caccc8e95379"
+      ],
+      "topArtists": [
+        "EGZOD",
+        "TheFatRat",
+        "OMFG",
+        "Pegboard Nerds",
+        "Tristam",
+        "Varien",
+        "Pixel Terror",
+        "Dyro",
+        "Tokyo Machine",
+        "LVTHER",
+        "Panda Eyes",
+        "Infected Mushroom"
+      ]
+    },
+    {
       "id": "world-1a5ac7dee3",
       "name": "Bloghouse & Dream Pop",
       "description": "Lush psychedelic harmonies, shimmering organs, and 2000s indie magic.",
@@ -442,6 +634,70 @@
         "Battles",
         "Cults",
         "LCD Soundsystem"
+      ]
+    },
+    {
+      "id": "world-1be32332f2",
+      "name": "Cool Britannia Guitars",
+      "description": "Swaggering 90s Britpop, baggy grooves, and iconic UK anthems.",
+      "channels": [
+        "indie-alternative",
+        "rock"
+      ],
+      "moods": [
+        "nostalgic",
+        "feel-good"
+      ],
+      "moments": [
+        "road-trip",
+        "party"
+      ],
+      "region": null,
+      "coreIds": [
+        "11662a96-a164-4955-94a0-da2b993e7e87",
+        "bcb2841c-a2ef-43d6-89ef-d636ea0eee48",
+        "40a795d7-38d7-4829-a1b8-a8c7e1ced6fa",
+        "82cd8b18-aaf9-48fb-b853-42d71e5d64da",
+        "52f26861-557f-45d3-9380-9a07342ddea4",
+        "9bc028c5-52d9-41db-875e-d8c49d391b67",
+        "022ff9b9-6493-49d9-badd-86342afe4d1f",
+        "b931b326-fcfa-409e-95fa-84565dfbf812",
+        "3ddab91c-445a-40b5-b247-e6a41246c4a1",
+        "05dc3833-6186-4fcd-9fb5-f31e0ac598dc",
+        "479fc0c0-6333-4a73-9305-0806b4e19701",
+        "96d67d9c-0be7-40df-a5fa-d82e4bd410d2",
+        "f032b973-c82b-4080-af44-2363950fbcf7",
+        "0c0d6e25-0d90-4e32-8c55-85c5ef8a4a86",
+        "b5a11d29-abc5-4f6d-93f4-c6a210547313",
+        "809de40e-0201-4a0e-8eac-43059cf9ded1",
+        "3917f659-9339-4a72-9fe4-11eb88a65323",
+        "4b9a63e7-a858-4547-ad2b-c34eb9c81454",
+        "8c7826de-2426-4c91-9dcc-bbfe515536bb",
+        "2217fc4e-af5a-4e18-ab4f-8aca8aba2d56",
+        "32517fbb-c803-4004-9e7b-20b6a5f19ee5",
+        "5ae0be35-7f26-4eae-89ac-74498873451c",
+        "883fb03b-0f59-43c2-8afe-44debc694177",
+        "9b2c74c0-51fc-463c-a0ba-1a3800616e71",
+        "0bd120f0-120b-4f9e-90b0-3bcfd6b43c9c",
+        "410a3437-f282-4a87-b4cd-c17d8f3c4cc0",
+        "d9dea1a5-87a4-421a-86e1-58117a7cc8aa",
+        "826b1669-9b12-4fb7-944b-787888c4b2a1",
+        "530def51-6d66-4700-b64c-d98a2b12e103",
+        "b4c5a962-0150-4c7f-90e5-c7bc37116cc6"
+      ],
+      "topArtists": [
+        "David Bowie",
+        "Oasis",
+        "The Verve",
+        "Pulp",
+        "Happy Mondays",
+        "Skunk Anansie",
+        "The Pogues",
+        "The Stone Roses",
+        "Blur",
+        "The Charlatans",
+        "Cornershop",
+        "Dodgy"
       ]
     },
     {
@@ -764,6 +1020,70 @@
       ]
     },
     {
+      "id": "world-2312f55258",
+      "name": "Troubadour Classics",
+      "description": "Poetic songwriting, acoustic soul, and timeless folk-rock storytelling.",
+      "channels": [
+        "folk-acoustic",
+        "rock"
+      ],
+      "moods": [
+        "warm",
+        "nostalgic"
+      ],
+      "moments": [
+        "coffeehouse",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "536247b1-a87a-40c7-93e8-dd02fe3f3d54",
+        "60c853fa-c52a-40b6-92fd-581fc703dac6",
+        "476c44dd-16e6-4f32-b274-8d326cc6d109",
+        "d64b7430-c101-43c2-aade-5615a753daf7",
+        "fe37a369-3276-4969-90a6-1ef128b67107",
+        "f91804ae-a075-4cac-8fbb-4d6401a2f10f",
+        "29e63a38-92e5-4704-9d0a-cff049d65765",
+        "b654f8ad-071a-41c1-a1f7-1134de178ee8",
+        "30f52995-5567-4254-8f5d-7a46ac9b2cfb",
+        "88621637-8f03-427e-855f-4f52f712e80e",
+        "5e252930-b998-457c-935b-79e03d178bf0",
+        "45279332-52d3-4a95-ad0a-0fcccc005b39",
+        "a30a8fdc-cd5b-401a-8c10-4ba70079ee84",
+        "6a118a5d-3bc6-4b09-a3e4-82004da61a13",
+        "026a33b3-cd65-4eaf-b761-8f4a67c3ace2",
+        "30267397-94bb-45b0-a638-d9552609b527",
+        "7b4776b6-c6fb-4937-aa55-fb26f0480de4",
+        "0eaf0546-0a86-419d-b7cb-fac6a77eb55a",
+        "ffe699b0-00f5-4689-8ce3-4bc0150575d9",
+        "0057038a-9095-4d22-ac84-006e10512c46",
+        "f01d27f7-5080-48fe-877a-0176e217cce7",
+        "8d5ac86a-bca6-4e10-a915-f6807628a05e",
+        "0a948bc0-db3a-43bc-9796-11d5f07f8836",
+        "834abec4-446a-40e1-9a6c-ec10b7b65be7",
+        "8720126d-b5d6-47b5-93d9-d097be3e880e",
+        "8f829372-5629-4b8c-a808-1a93d0b3f5c7",
+        "47603577-a5f5-41c9-8b9a-d32e1edfb55b",
+        "6df65969-fe42-46fa-b167-7f3abd47ee90",
+        "d37a4f1f-5cbf-4db4-8322-fd5ff7e137aa",
+        "e23161fe-1fc4-47a5-ac4f-4d7b20eb952b"
+      ],
+      "topArtists": [
+        "Jeff Buckley",
+        "Bob Dylan",
+        "Neil Young",
+        "Leonard Cohen",
+        "The Velvet Underground",
+        "Big Brother & the Holding Company",
+        "Idris Muhammad",
+        "Lou Reed",
+        "Nick Drake",
+        "Van Morrison",
+        "Janis Joplin",
+        "Simon & Garfunkel"
+      ]
+    },
+    {
       "id": "world-239a2388db",
       "name": "Arcade Outrun",
       "description": "VHS synthwave, neon basslines, and retro-futuristic action soundtracks.",
@@ -1017,6 +1337,69 @@
         "Songs: Ohia",
         "Bedhead",
         "Pale Saints"
+      ]
+    },
+    {
+      "id": "world-29bcc304d5",
+      "name": "Headphone Indie Canon",
+      "description": "Textured art-rock, tense basslines, and essential 2000s indie staples.",
+      "channels": [
+        "indie-alternative"
+      ],
+      "moods": [
+        "atmospheric",
+        "nostalgic"
+      ],
+      "moments": [
+        "focus",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "3d4d89da-d989-4e2f-9389-5a4fea9dc6c6",
+        "a79e760c-b482-4507-949d-f5f6414b636e",
+        "30c58760-937e-40dc-8a17-78be5d657b08",
+        "b8f48e14-6d03-4f39-b8d9-352c4eb624d7",
+        "3381dfb0-01e7-48e6-b139-7ed7d088a16f",
+        "482571dc-aa21-40cf-bd8a-7def31edb55e",
+        "9c118d08-9007-4afa-904c-5e9ff44eeb5f",
+        "b91f88d8-5739-4564-9ce6-230970522bdd",
+        "85a40a2a-4f4e-4907-bccc-6988c0f151e1",
+        "1b7bc1b4-288c-412a-93ce-25f17eccb76b",
+        "6eff1466-6669-47fb-8cf5-269186c47a98",
+        "48be8d0f-668f-49fb-b7cc-715ebd330de6",
+        "b8ae9b59-2eaa-4e0a-8940-a60c4c21c4b0",
+        "a4b6ac2b-99fd-4c8d-b393-69743e7ce687",
+        "1c183339-c319-4398-9d7f-95a84026c928",
+        "3033b79e-2873-409b-832a-485d08cb0c0e",
+        "85c625e8-2a0b-4ae9-9de3-f69f3c7b25d6",
+        "0a016a4f-c1dc-403b-a39d-8b865f74148b",
+        "ca361080-6a7b-4d32-897d-a386aea77076",
+        "72f3e6b7-8a6c-4e20-9578-9b2eaf600f0f",
+        "9c9e7d1f-eeb6-47d2-a923-93aa6c3c3758",
+        "63a45511-8486-4746-8c77-59d30d0d9eca",
+        "407eec4a-c444-4d2c-adde-611e39d7ab92",
+        "756aa460-2341-4eb6-8ea4-20978daa593c",
+        "6c3ab437-dc7a-446f-abe9-9ea4da41fa2c",
+        "47dbf340-9b61-456d-a980-09ca04860e2d",
+        "3559bce2-59d4-4384-93f2-b91db8c7b605",
+        "6520608c-9f5b-4293-aa3b-e3e9dca3fad7",
+        "9eff2d54-544e-468f-af91-53bd1d7eca95",
+        "adb358eb-db7c-4a5d-b483-1bd8a6c722bb"
+      ],
+      "topArtists": [
+        "Radiohead",
+        "The xx",
+        "alt‐J",
+        "The Walkmen",
+        "Interpol",
+        "Arcade Fire",
+        "LCD Soundsystem",
+        "Fleet Foxes",
+        "The National",
+        "Dan Deacon",
+        "The War on Drugs",
+        "James Blake"
       ]
     },
     {
@@ -1785,6 +2168,70 @@
       ]
     },
     {
+      "id": "world-4341d157d2",
+      "name": "Sunlit Aussie Indie",
+      "description": "Breezy antipodean indie hooks, warm vocals, and festival-ready grooves.",
+      "channels": [
+        "indie-alternative",
+        "pop"
+      ],
+      "moods": [
+        "warm",
+        "feel-good"
+      ],
+      "moments": [
+        "road-trip",
+        "feel-good"
+      ],
+      "region": null,
+      "coreIds": [
+        "9cf41df1-ff5c-4384-8279-849184ce2795",
+        "9f2a724b-efe9-4e1e-8aea-3d14367edd1c",
+        "477fb2e0-259f-48f6-8773-f112dfa2be21",
+        "c4abc3af-7b3d-4040-b383-33937333c20e",
+        "61cbb33b-16cc-4585-899a-51f11c836fd7",
+        "a43189b2-0a67-4e80-a082-f9a69d0ad26e",
+        "9484d627-4284-467c-8520-0f1e215c458a",
+        "9d2ba1a6-f0e3-43c0-a39b-7f3c43d93d18",
+        "709255c8-42a8-439d-a0c3-ef7f033f6458",
+        "21219175-b347-42a0-b2d1-33428c764ed7",
+        "934718d1-1ec2-4010-b622-759962080189",
+        "0d56e050-4485-456c-891c-8d9d1067b940",
+        "4a70eda2-aca4-413f-bee1-08d3449f0d37",
+        "2fabc523-8cf6-4c35-8466-e023296fceac",
+        "0bb7e019-5cf5-48df-aff6-686f8d1b86d5",
+        "b98cc3e3-f26f-45d0-80fe-1908f9eb2d1c",
+        "2bc4eddd-2a2d-405f-93c9-4c8845ee0129",
+        "6b6b32d6-0c30-4ccc-a89b-8e61e051c9ae",
+        "43fce20b-889f-49c3-9776-73dbc166e533",
+        "91d63618-0470-453d-8ffb-633b382460d0",
+        "4b64884d-034e-43db-9001-11e16e6d1355",
+        "0a165593-e26d-4f83-89de-171956e03009",
+        "8d37417f-4867-4f66-811b-9f9d0d22b6e8",
+        "be6389c6-de1e-4d1b-8559-267157e5c15a",
+        "ee71a494-3268-46b4-a173-3fa87440a6d8",
+        "cbfcd72c-8746-41ee-a01c-4b20341e64be",
+        "ed463416-d9d1-4519-b1aa-fb060c4c8745",
+        "2ffe8160-482a-4a4b-9467-bf2ed67e86ee",
+        "b15bce6b-1db6-45bc-a0e2-5651f3c29659",
+        "b9a9f571-f313-4347-ae23-96e20be740a4"
+      ],
+      "topArtists": [
+        "Disclosure",
+        "London Grammar",
+        "San Cisco",
+        "Powderfinger",
+        "Matt Corby",
+        "Boy & Bear",
+        "The Preatures",
+        "The Jungle Giants",
+        "Jarryd James",
+        "Hilltop Hoods",
+        "Ben Lee",
+        "Jessie Ware"
+      ]
+    },
+    {
       "id": "world-4b42323cea",
       "name": "Future Bass Glow",
       "description": "Lush vocal chops, silky synths, and buoyant left-field electronic beats.",
@@ -1910,6 +2357,70 @@
         "Phillipa Soo",
         "At the Drive‐In",
         "Fugazi"
+      ]
+    },
+    {
+      "id": "world-4dafb3b508",
+      "name": "Sharp Suits & Synths",
+      "description": "Quirky 80s new wave, two-tone bounce, and pioneering European synths.",
+      "channels": [
+        "indie-alternative",
+        "pop"
+      ],
+      "moods": [
+        "upbeat",
+        "nostalgic"
+      ],
+      "moments": [
+        "party",
+        "road-trip"
+      ],
+      "region": null,
+      "coreIds": [
+        "867cf1a1-c46a-4ad5-916f-0c5397ff65e5",
+        "c3425799-284e-454a-a006-873c953f1cad",
+        "356eb8a5-67bc-40d6-85f0-ae9e19971a11",
+        "507dbff5-e4a6-40a2-9c32-49b837ec513a",
+        "bb6f31be-97fa-4933-be77-c64800f37f60",
+        "53d16f58-9495-4b27-bd34-9fe69c487160",
+        "3ca8ddb9-81bf-4c08-a2cd-468e9d2e6409",
+        "6a8bb282-9512-48b2-9046-4b3a81f4f358",
+        "7a3ffa1c-b71f-41cf-8013-df8e732e7596",
+        "9a957b07-3843-4ddf-aa64-2ad5daa18fec",
+        "7872762c-ca6e-4a90-b1ef-4e6df425ac82",
+        "fb97e8a4-d581-485f-b2cc-353f34fe3d54",
+        "366b27eb-5f23-4b46-85a0-65cfa001fc47",
+        "3bc7a44a-d8bd-4563-a24c-e5e98b93188a",
+        "4aa1ad2b-f5d7-4524-b244-3bbe27b5c926",
+        "5785fcd9-4fd0-4681-94e4-aa824d1f1cc1",
+        "77f19e51-9c92-4c6b-8f8d-b2a71c72253a",
+        "c66652df-2daf-4218-9d4c-5f75b4555b90",
+        "1fcc329c-a3c1-486e-8345-565e7f261ab7",
+        "1b47fff0-c505-40d0-8110-1555a1c438dc",
+        "a5aab782-bfb9-4621-a1d9-327952e9d692",
+        "f1d471a4-0506-4e2c-8314-5f5be4b5d578",
+        "34b4218b-d68a-4b89-8256-2b919c6f1554",
+        "dd30b7e0-eb60-447d-b5f8-82774ca86f3f",
+        "8c0d5b11-5ee1-40e7-a39a-3bb90c59bfbe",
+        "a7f3cd9e-3ed3-410c-9d4d-6f7a0ef13e88",
+        "2f5fddee-1a6c-4663-9e21-76a0febb9f9e",
+        "f551c513-763a-47b9-b7ad-419e0d971b14",
+        "8cb71cad-fcd6-4a86-a554-c89cc807cd71",
+        "a33c8f42-fb27-42f3-bdf3-a713865ad88d"
+      ],
+      "topArtists": [
+        "XTC",
+        "Yello",
+        "Madness",
+        "The Beat",
+        "The Stranglers",
+        "The Jesus and Mary Chain",
+        "Kraftwerk",
+        "Tubeway Army",
+        "New Order",
+        "The Human League",
+        "Japan",
+        "China Crisis"
       ]
     },
     {
@@ -2615,6 +3126,70 @@
       ]
     },
     {
+      "id": "world-72cc81b181",
+      "name": "iPod Shuffle Pop",
+      "description": "Glossy 2000s dance-pop anthems and unforgettable chart-toppers.",
+      "channels": [
+        "pop",
+        "r-b"
+      ],
+      "moods": [
+        "upbeat",
+        "nostalgic"
+      ],
+      "moments": [
+        "party",
+        "feel-good"
+      ],
+      "region": null,
+      "coreIds": [
+        "e9687ebc-3b8f-4490-a804-94e605c25eec",
+        "6cff92bd-988a-4470-8032-ac8ecf311f67",
+        "895a1894-c602-49d9-87b0-42ee8c39517b",
+        "a056a5fd-7cb8-4dd1-9665-606ce9b82b70",
+        "8a3ae36d-f36f-4a67-af4c-169031cf3e66",
+        "a3fcf992-65c6-43e2-bf3e-4480c2f97bd1",
+        "0016deb8-6539-4106-8d13-e91bf9abbf6e",
+        "3c8a8b3f-169b-420b-a23c-e850c2b01767",
+        "78459713-97d3-4320-8e9e-d8b407f03792",
+        "08524e88-8077-4709-ad2d-0a1d7086847d",
+        "0e40d80b-a3ea-4fac-afbb-ef822cc1e644",
+        "8a10687c-f2b0-45f1-83c5-f0f9048445d4",
+        "b76b1c4e-c1da-4a37-8e3a-d1c39efca696",
+        "b73a5606-8a5e-41d7-b3d4-cb6fd60a493d",
+        "2fdea24e-1c80-4916-87ab-3feb9b2e6829",
+        "dbad0011-d14c-4f9e-ae40-bb0c7ff9c189",
+        "19f27e67-6b00-45e2-b4d6-bf52856529ba",
+        "81644146-4c22-4296-937c-15316f0b0521",
+        "3c2347fd-98f7-4dec-9484-059e727db480",
+        "6002e85b-46e0-453c-9ef6-12fb383fabfb",
+        "3b40aaa8-4604-4eab-9914-622b372555a2",
+        "8149d770-c6e9-4b7c-85a6-5fbb88e9fab9",
+        "baec3223-cf18-4301-bcde-7fd95921ce8a",
+        "bb2d1754-0d93-41a1-8346-e95dacab304d",
+        "efeb152f-6eb4-485e-a547-3dfc8dad5346",
+        "4b6ad952-257a-4f39-99bb-ed30e6036fd8",
+        "7c5b6609-0e04-4ea4-a871-513301db8c9a",
+        "fe6e7e54-631f-4f80-bcf8-b6f9b919a644",
+        "465820c9-a4fc-4066-a95a-9545a37667ca",
+        "c5961d32-50ac-4c80-883a-49da9481ef31"
+      ],
+      "topArtists": [
+        "Maroon 5",
+        "Gwen Stefani",
+        "Calvin Harris",
+        "Avril Lavigne",
+        "Sophie Ellis‐Bextor",
+        "Beyoncé",
+        "Iyaz",
+        "Justin Timberlake",
+        "Madonna",
+        "Kelis",
+        "Jennifer Lopez",
+        "Shaggy"
+      ]
+    },
+    {
       "id": "world-7480b90905",
       "name": "London Beats & Bars",
       "description": "Crisp UK rap flows, jazz-tinged grooves, and sleek alternative R&B.",
@@ -3317,6 +3892,198 @@
       ]
     },
     {
+      "id": "world-87cbd5a813",
+      "name": "Rio Bossa & MPB",
+      "description": "Sun-kissed nylon guitars, breezy Brazilian soul, and classic samba-jazz.",
+      "channels": [
+        "latin",
+        "jazz"
+      ],
+      "moods": [
+        "warm",
+        "chill"
+      ],
+      "moments": [
+        "coffeehouse",
+        "dinner"
+      ],
+      "region": null,
+      "coreIds": [
+        "02c3e866-126b-4811-bb6d-11253e7c880b",
+        "3070236e-928f-4be0-b45c-81f079a4bc9f",
+        "35f4c766-f53a-4459-982c-1c099a64a454",
+        "940bee88-286f-475a-9e5f-df58d5124b95",
+        "9a792d22-d625-4cff-aceb-df901b9254fd",
+        "7e2cec5f-d2ec-474a-bc54-b9ea718dd561",
+        "3ac37b88-7137-404b-a8e9-f037928e91b7",
+        "ed5efbb2-c6fa-4098-87b8-fb7019b0d0a1",
+        "2ebcdac6-5cae-4755-9e4e-b09297295086",
+        "40a17629-f905-4cf0-9454-3f9384c00ca5",
+        "414d741c-9c4a-4417-b5ad-2fde4f6838cd",
+        "0292fbab-4428-4953-99f9-51bc5c352291",
+        "5c5ce264-f1aa-4b46-90af-0292a3a2351f",
+        "044beefa-11f4-42aa-ab7b-b15af6f174e4",
+        "0c2fcec5-f33e-43b9-af3d-08f85047803a",
+        "0c7fe4cb-abc9-4112-baad-ffa281c6a210",
+        "cbdb985e-33fd-4b50-b312-b0ebf4511b9a",
+        "0f5e6382-4e62-49f2-a658-b08fc661b879",
+        "3694684a-d1b0-4145-96c0-a30ab045051a",
+        "98eec9fa-5a8b-472e-b62f-7d229ae78511",
+        "9bec779d-e825-49dc-8a03-891d195f6719",
+        "a8f6d903-bedf-4c81-9ed9-82bf29718f21",
+        "54a42e1d-3f0f-4e32-b22c-e2ab1629d9c6",
+        "35b2744b-91d9-4c35-ae61-90d0b4e7465f",
+        "2a09dd60-b4f1-48c9-bc43-236482aa76b5",
+        "dc43185e-fd4e-4d4d-b33b-22ca3074446e",
+        "884544e9-f194-43eb-8443-2bd4040826e5",
+        "18e8a794-8ab0-4ad2-8c4e-c7d3d48d7981",
+        "21e8e54a-d281-4c24-8e02-35b4d2c08de2",
+        "8ddd0dbd-88af-4c3d-a4c5-e346bfee2e8d"
+      ],
+      "topArtists": [
+        "The RAH Band",
+        "Antônio Carlos Jobim",
+        "João Gilberto",
+        "Stan Getz",
+        "Milton Nascimento",
+        "Tim Maia",
+        "Chico Buarque",
+        "Os Mutantes",
+        "Elis Regina",
+        "Jorge Ben Jor",
+        "Zé Roberto",
+        "Arthur Verocai"
+      ]
+    },
+    {
+      "id": "world-87ef671b21",
+      "name": "Headnod Electronica",
+      "description": "Sample-chopped beats, warm synth melodies, and adventurous club craft.",
+      "channels": [
+        "electronic",
+        "ambient"
+      ],
+      "moods": [
+        "chill",
+        "hypnotic"
+      ],
+      "moments": [
+        "focus",
+        "late-night"
+      ],
+      "region": null,
+      "coreIds": [
+        "d86256f6-5159-4368-8735-b3289e3066cc",
+        "f545dc9d-c58b-41f3-8c13-e72a933bbe20",
+        "8fd00c82-ca42-4499-b218-05d947d80d12",
+        "0006fc51-adb4-4417-b8fb-7b954b853923",
+        "58963e2c-0896-453d-bd98-df4038bccea4",
+        "f8404eda-c5ea-465a-820b-eab66dc5c2f0",
+        "a1bb616a-2862-43fe-b788-f3f7871d7ea9",
+        "e9793483-058e-4329-b340-4f6a5282e0e6",
+        "c73ee2e1-03f3-468d-8203-274ce7411a33",
+        "6fec5996-d5ac-4a27-b76c-a672690e2aba",
+        "c612bbe3-5200-47da-8d2c-89149b65b32c",
+        "86a984bc-7c6d-4194-85c4-35a0f79bcff5",
+        "05ff6859-d7e9-4ade-b881-ba1310c806ba",
+        "121690b4-d32b-4ee2-9b50-3b89e0a59291",
+        "14eac3b1-aaf9-492c-8933-e26bed2d9da4",
+        "f55f6b8b-0de3-446b-8894-dd53845eccfb",
+        "5afce9a8-bd9d-40ce-bc15-77eb84b67fb0",
+        "dac239e4-2d2b-4d69-9793-8815432117de",
+        "4e4fe468-a0ad-4d5e-88fb-9021f26e2695",
+        "8342ca16-6c63-4e95-a430-9682d308b2d0",
+        "dee42d61-3d28-48f0-8a59-58efda853668",
+        "28752449-8981-4ae9-8a56-3fe48341bbb4",
+        "8fe08993-7f4a-468d-b99f-4368b9567895",
+        "2899fb87-1ceb-4f90-935f-976e77986842",
+        "a5d4575f-f0ec-44c3-b161-235bab98515f",
+        "cf2f38f4-cf2a-42e1-a0e7-bd330856a4bd",
+        "7bca0473-7355-4678-9c46-7bb6f2f02d64",
+        "e12c7a66-2745-444c-be7c-d7a9d1f95bc1",
+        "0aff090b-c192-4dff-a0d8-e82bee41760c",
+        "88ba4fd0-3670-42ef-b64b-f05385f21217"
+      ],
+      "topArtists": [
+        "Gold Panda",
+        "Chrome Sparks",
+        "Burial",
+        "Flying Lotus",
+        "Cashmere Cat",
+        "Caribou",
+        "Metronomy",
+        "XXYYXX",
+        "Jamie xx",
+        "SBTRKT",
+        "Shigeto",
+        "AlunaGeorge"
+      ]
+    },
+    {
+      "id": "world-88841002a7",
+      "name": "Art-Punk & New Wave",
+      "description": "Rebellious guitars, offbeat dance rhythms, and 70s-80s cult icons.",
+      "channels": [
+        "rock",
+        "punk-hardcore"
+      ],
+      "moods": [
+        "raw",
+        "nostalgic"
+      ],
+      "moments": [
+        "road-trip",
+        "party"
+      ],
+      "region": null,
+      "coreIds": [
+        "867cf1a1-c46a-4ad5-916f-0c5397ff65e5",
+        "c3425799-284e-454a-a006-873c953f1cad",
+        "356eb8a5-67bc-40d6-85f0-ae9e19971a11",
+        "507dbff5-e4a6-40a2-9c32-49b837ec513a",
+        "0c3d0cd1-bb56-4449-b1a1-ac5c4695801f",
+        "89490a53-4a29-4565-9f95-c94519c7e04e",
+        "cf6ab6bb-ebcb-42d7-b311-a11a904d7e9b",
+        "518746d0-1e74-4907-81a0-ba9601e3cc6e",
+        "bb6f31be-97fa-4933-be77-c64800f37f60",
+        "9b5f6d26-ebf3-4db8-afeb-1084e3abab5e",
+        "2c4e7333-116e-4344-b94d-d1fbea45c9fc",
+        "d52bb3ce-c47f-4cf2-829e-8ee37add6b76",
+        "3e8a0c16-ab57-44a3-87cf-aac6686d8301",
+        "81761085-6179-486d-a90f-a7e751a90511",
+        "ee12e8d2-516f-41af-ad35-d6b38bc124c6",
+        "3ca8ddb9-81bf-4c08-a2cd-468e9d2e6409",
+        "4bf8b0ff-11e6-4a48-99db-9d42edbf8a98",
+        "ef2d05cf-062b-49a1-85db-1f12868ad724",
+        "302f583f-ba95-4981-ad9e-eae9ef4e308e",
+        "5610f4c9-ba14-4fca-a242-34260976d906",
+        "d6530ded-ec07-4ce3-96a8-c670d81f54fe",
+        "37875255-f3c1-40a1-8d3e-cd559823c433",
+        "8405e7f1-dcaa-4058-9457-9dcf92250706",
+        "7a3ffa1c-b71f-41cf-8013-df8e732e7596",
+        "bbed1101-6855-4535-8f21-b4a4a5cffe34",
+        "9a957b07-3843-4ddf-aa64-2ad5daa18fec",
+        "51086d20-5d3d-473d-9805-6ca404a614eb",
+        "fb97e8a4-d581-485f-b2cc-353f34fe3d54",
+        "59b22bb6-f94d-4366-849f-0bf528ae9d72",
+        "366b27eb-5f23-4b46-85a0-65cfa001fc47"
+      ],
+      "topArtists": [
+        "Yello",
+        "Madness",
+        "The Velvet Underground",
+        "The Beat",
+        "David Bowie",
+        "The Stranglers",
+        "Iggy Pop",
+        "Kraftwerk",
+        "The Stooges",
+        "Brian Eno",
+        "Talk Talk",
+        "Can"
+      ]
+    },
+    {
       "id": "world-8bdda5dadb",
       "name": "VHS Dreamworld",
       "description": "Sample-flipped indie, hazy vaporwave synths, and surreal internet pop.",
@@ -3378,6 +4145,197 @@
         "Wombo",
         "George Clanton",
         "death’s dynamic shroud"
+      ]
+    },
+    {
+      "id": "world-8dae6ad507",
+      "name": "Stomp & Swagger Rock",
+      "description": "Cinematic drum stomps, gritty blues riffs, and bold modern rock hooks.",
+      "channels": [
+        "rock",
+        "indie-alternative"
+      ],
+      "moods": [
+        "energetic",
+        "raw"
+      ],
+      "moments": [
+        "workout",
+        "road-trip"
+      ],
+      "region": null,
+      "coreIds": [
+        "9fbcfa0a-ea16-455f-8561-1fcf37acc2aa",
+        "0c1c1751-b376-47ee-a843-fffa7e0659b5",
+        "2529020a-a3b5-4525-a6f5-561feee955c6",
+        "46d7d26f-18e4-446f-8f0d-efb62cfafba7",
+        "c75c53a8-3318-4d93-b889-4b79ccf4f319",
+        "dafd25f5-c230-4729-8009-5b69a3865ccc",
+        "11a7faf8-df54-4980-a71b-7672dcb1561a",
+        "c0b0c305-d05c-423a-8389-099f09232757",
+        "f3cecf34-2302-433d-80ee-75f9103e4b4d",
+        "7f260998-1b89-4204-bc9c-9e0a09f629c8",
+        "88373dad-2e23-411f-92a0-cd01da111d42",
+        "d05f6717-9e8e-4c6b-acf7-152d6a072d85",
+        "95486ff2-7bc9-4f99-9d9c-192cd40bb8c0",
+        "2d94823b-12de-449d-8846-7c9160056f37",
+        "3ec9545d-d99b-4188-805f-bb6568a62860",
+        "f4872a53-bf91-47ff-8115-b9af8e0d9398",
+        "fd8bddea-3038-48bd-82fc-adc137f29c00",
+        "2a321371-7f77-439a-9d6b-fb7bbd0e2c8d",
+        "f9963446-6689-4cc0-a5bb-7ba7be43fc54",
+        "0b8bc8ee-5bf4-4c0c-87f4-b12a5890ea40",
+        "bdbbdc3f-c61e-40c6-8788-55298862c753",
+        "35a3e5ba-6ea2-4780-8468-0d9268b7f063",
+        "494ea14f-81cf-4e36-8072-80ee82b4270b",
+        "1ac7e481-e6b8-4bc3-8b5d-c575a921d5df",
+        "d081a9fa-8161-44fa-877b-0febf404f689",
+        "8eaad741-fb69-46be-883c-5a7760395c08",
+        "52bb90d8-63e5-4dec-8eeb-c7dd48dbea14",
+        "d4e5af0a-5ce1-498f-97b1-e008e57e34ba",
+        "6da73869-423e-47f4-8270-0c46cb01aa00",
+        "598690bf-f05b-48f7-a09f-b5326505e88a"
+      ],
+      "topArtists": [
+        "Kaleo",
+        "Ron Gallo",
+        "The Heavy",
+        "The Blue Stones",
+        "Woodkid",
+        "Bryce Fox",
+        "Muse",
+        "Hozier",
+        "Melanie Martinez",
+        "Halsey",
+        "Ren",
+        "Dove Cameron"
+      ]
+    },
+    {
+      "id": "world-8e199d2e2c",
+      "name": "Smoky Lounge Beats",
+      "description": "Dubby trip-hop grooves, vintage breaks, and silky late-hour chillout.",
+      "channels": [
+        "electronic",
+        "ambient"
+      ],
+      "moods": [
+        "chill",
+        "nocturnal"
+      ],
+      "moments": [
+        "late-night",
+        "dinner"
+      ],
+      "region": null,
+      "coreIds": [
+        "123f59a2-69cf-4407-99e7-ce200a8e9ce8",
+        "9258baf5-052d-4a22-a68a-2311008b6f91",
+        "27a32525-c99d-47d3-8f58-58e924313136",
+        "443eb340-6327-458a-9f9c-d8b526861df2",
+        "e10255d2-88ce-4aea-937a-4e18fcab1c40",
+        "9428cfac-74ba-48bb-8287-9a49d692c00c",
+        "45471b0e-46fe-4c09-82d7-b17edacba874",
+        "977c23ba-10e0-4c03-a882-5896e58717ae",
+        "48c62935-0444-4193-91e8-1cd78f76b4ab",
+        "7acfd5c0-644a-4b35-ace5-d1f336333881",
+        "a0246a27-b974-47b2-884a-ac75c1c485ab",
+        "4cc1cd3c-965a-467c-a4c7-1049a0682b3d",
+        "ba559a23-7136-4e59-91a0-d72b84a47c09",
+        "895f374d-d80d-44db-b1b9-c3550d16f876",
+        "dc5a4332-1270-475f-b39b-aeb05ea5258a",
+        "61c4196c-882d-4bcb-bad0-17f244f7867b",
+        "1f21c40d-6e29-4c67-a5c9-fa50aa59b3e7",
+        "b5cb6fef-4602-49f0-991b-96606e8da29a",
+        "d86256f6-5159-4368-8735-b3289e3066cc",
+        "63d8081c-740a-4d20-a1f1-1f907d58ecdf",
+        "d41be23a-9fab-4918-b9b5-230a7d27b16b",
+        "43125fd6-85f0-4da5-8e72-5970eca07630",
+        "145b8ef0-7592-430a-806e-35980e3e195d",
+        "67240386-0f5d-4592-ad63-e94797d0473d",
+        "babb3e56-c000-48cd-9815-00e092f0c952",
+        "62c15559-e7f0-44b3-b38f-3684078fd407",
+        "032c4ce0-b1fd-442d-8bf1-b7777e4832e7",
+        "90edfce9-e0d6-40e3-a29f-3605ca629fe0",
+        "c69e597f-a51b-44fb-b84d-c2a779a37ba9",
+        "6d259d06-40c7-4e93-8b0f-0d776696d5be"
+      ],
+      "topArtists": [
+        "Thievery Corporation",
+        "Quantic",
+        "Air",
+        "Portishead",
+        "The Herbaliser",
+        "Kid Loco",
+        "Shlohmo",
+        "Shivaree",
+        "Nouvelle Vague",
+        "Koop",
+        "FC Kahuna",
+        "Four Tet"
+      ]
+    },
+    {
+      "id": "world-8fca23dfa5",
+      "name": "Extreme Metal Vault",
+      "description": "Thrash icons, brutal death riffs, and frosty classic black metal.",
+      "channels": [
+        "metal"
+      ],
+      "moods": [
+        "aggressive",
+        "dark"
+      ],
+      "moments": [
+        "rage",
+        "workout"
+      ],
+      "region": null,
+      "coreIds": [
+        "2debe951-d433-4632-99ba-13b93f37c160",
+        "d57a240c-7b35-4b11-a4a2-67c1c823907b",
+        "68873817-9ffb-4b6f-aec2-f6737d804b2a",
+        "79d45df4-61a3-41d4-a19b-b43a4942536b",
+        "9b2d0d4d-9952-465d-8d34-300b72ad7c1c",
+        "882bbc59-8ef3-4dc5-98cb-ef88cca7e2db",
+        "5b154c76-99fa-4873-9ed8-2809a975e011",
+        "6f605620-cd93-4226-a989-5507948fd6bc",
+        "5c4494d2-48a7-4b3e-896d-ce31d92dd275",
+        "3f3e0058-f7f8-4f38-b9a1-b0c26eed835a",
+        "89ae837c-6033-459c-bf43-f4424df3de8b",
+        "951c9ec8-e00e-4dff-bc2f-cc2f211bcbdb",
+        "1d58943d-3dcd-44e2-addd-0bff32bb447b",
+        "90bbdd7e-cfa6-47cc-9d50-d2cca87ecac1",
+        "49031c29-0285-437c-970d-2fc40af28077",
+        "37a4fd0b-5fee-4cb8-8d1c-01f6217aaaa2",
+        "467c499d-39ec-4189-9ef4-732f312592f9",
+        "349dc834-7b80-4d38-87a8-ff124be2c0ee",
+        "9a35fcaa-b1ed-499f-a512-3aa1cf4dc4ca",
+        "209f52dc-b170-4222-92b7-5b2c304e7b79",
+        "bf7baf54-3e2a-454f-92a2-62aa75064f4e",
+        "c0eecad4-9191-4660-b106-c6c0382c1f31",
+        "9d23c6dc-3efa-4d60-8d9f-e94f0d6fe7f5",
+        "ae2639d0-c93b-43df-b9b2-63130dadc9d2",
+        "0d49113f-90c3-4def-929f-3287bddd4bd5",
+        "3412ca38-2f95-4bc6-9ac8-b3d6e82b6245",
+        "bfbf2566-c18d-4376-8a0c-d535f6351790",
+        "2db8cd35-6fa7-4b4b-8093-eef0550a81e6",
+        "6df8e5b3-9931-4247-86ca-02bbabbae33b",
+        "27bc1905-5092-4350-bd22-59cbfb9b8f5b"
+      ],
+      "topArtists": [
+        "Death",
+        "Bathory",
+        "Agalloch",
+        "Emperor",
+        "Napalm Death",
+        "Metallica",
+        "Carcass",
+        "Cannibal Corpse",
+        "Obituary",
+        "Rotting Christ",
+        "Deicide",
+        "Opeth"
       ]
     },
     {
@@ -4019,6 +4977,69 @@
       ]
     },
     {
+      "id": "world-a0e6a35890",
+      "name": "90s Crate Classics",
+      "description": "Gritty NYC drums, dusty jazz loops, and golden-era lyricism.",
+      "channels": [
+        "hip-hop"
+      ],
+      "moods": [
+        "nostalgic",
+        "raw"
+      ],
+      "moments": [
+        "road-trip",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "cb7a631e-624e-48bb-9153-393d01e4d51f",
+        "d79fece3-c877-4e20-8291-c5b61645f5aa",
+        "17808643-f588-4c3d-9dd2-3b69a7a4785e",
+        "095c3491-dea4-4ae0-98e9-3b97514c0c1a",
+        "9b240f72-c82c-460a-b2c0-ab9c74e79aaa",
+        "d4088469-6d38-47b6-99b4-67a34ea75704",
+        "64b25c2b-005b-463f-87ad-d20d78ba1d83",
+        "ed834163-401b-4960-897f-0c1dc699dbe8",
+        "b569357e-7aa3-46ff-9318-cbc4a3a0b691",
+        "22e6a531-7138-48fe-9c51-2984bdc40704",
+        "2e83c377-32fb-4b6b-941f-3ca7e84130fd",
+        "3ba2f1bb-bea7-43a4-b596-f47415939974",
+        "4d252ddb-fad8-482b-8621-f9b84e82c64b",
+        "90f9b911-5ece-4762-a9bf-8d921a8c3f98",
+        "9d4ca6ab-a44e-4253-a0d5-8121baddabe3",
+        "75062888-f8e9-4101-9d65-f7d0ee3f835e",
+        "c08b8fd6-9149-48fd-a64d-0e24aba959ff",
+        "55679c30-02b5-4ed6-8b86-4f7ca7694c4b",
+        "7a84cef9-dc6c-4db2-80e8-3bfc78853093",
+        "979013be-6050-48d3-81cf-8fbe4130b9af",
+        "32a968e7-ec63-4300-ae6e-09d5d98b2c99",
+        "0cc75068-5de4-4b4e-872a-410c193db4ed",
+        "8126c637-ca7f-423b-9ebe-9214135c9ddc",
+        "ba954214-7735-40e2-8769-b8b1672c49ab",
+        "b3f112cf-6f97-4e3b-aa16-9b2a383f92fb",
+        "b0ffce4f-ef8a-4d8b-8dea-61167e1fb75e",
+        "b5dd3e75-3eb6-4541-a4b5-b839b21c1b67",
+        "e2180bfe-c556-456d-8c80-bc3f736583f9",
+        "97bb703b-e112-44a7-9d8b-5e1a0ad3fd2c",
+        "b25df809-049f-47d8-a40c-1425361900e1"
+      ],
+      "topArtists": [
+        "Wu‐Tang Clan",
+        "A Tribe Called Quest",
+        "Souls of Mischief",
+        "Yasiin Bey",
+        "The Pharcyde",
+        "Mobb Deep",
+        "DJ Jazzy Jeff & the Fresh Prince",
+        "The Notorious B.I.G.",
+        "Snoop Dogg",
+        "Onyx",
+        "De La Soul",
+        "UGK"
+      ]
+    },
+    {
       "id": "world-a5fbd6ea2f",
       "name": "Industrial Shadow",
       "description": "Grinding synths, hypnotic heavy riffs, and dark cathartic intensity.",
@@ -4339,6 +5360,70 @@
       ]
     },
     {
+      "id": "world-a98bd26c51",
+      "name": "Bedroom Glitch & Static",
+      "description": "Lo-fi bedroom hooks, ambient drift, and surreal indie daydream pop.",
+      "channels": [
+        "indie-alternative",
+        "pop"
+      ],
+      "moods": [
+        "dreamy",
+        "melancholic"
+      ],
+      "moments": [
+        "late-night",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "0ce783dd-9777-4f1d-a8c8-3782737ef4fa",
+        "1bea9fc6-a5b3-4320-9089-31b910dcbc1e",
+        "c92ae832-72ad-4f14-85c4-5fd69c6eb280",
+        "5e81a7b3-7cf3-49fc-b12a-bc2ee21741d9",
+        "eac65ca8-5c1f-4058-a4b5-1c2d2f113421",
+        "f09edb07-0279-4676-9385-f559777e91a8",
+        "6df44ecf-11b0-4bf4-aedc-a7449afecf1b",
+        "38933347-c04d-47e6-95c9-7b8e5710fbbd",
+        "fbaff707-38f4-4c6d-bf38-3ff4deff3ecf",
+        "cba949c3-e367-4b5f-8276-f3f20013cf30",
+        "d9643174-7f03-4404-b8ef-270f7f339f66",
+        "13eecc4f-2be8-44ef-b191-abea6c6496ad",
+        "df056a4c-f6dc-45cf-96ad-ba3d584182e2",
+        "f488fac8-66b1-4b04-9156-c56e9d549ce0",
+        "7bac0edc-374e-48c0-b8ce-92cfbc642929",
+        "7f8d2a6c-2b9d-46a4-8dc8-0573d92bfc52",
+        "00d116b8-6f4b-44a2-a91b-468f2c86500b",
+        "78b45873-da73-4c4c-8000-041083f34f0c",
+        "ad455bdd-314c-4e19-862a-ad553028092a",
+        "e2628bf0-da68-48c3-b289-22ed474a08ba",
+        "d3b17558-b203-452f-8b0e-ca2ac200ece2",
+        "26f3304a-8926-4018-8b33-9956b711e0c3",
+        "0eab07ce-d24c-4cf5-9b3a-e5e52701b490",
+        "a8e80d9e-4ab7-44d1-9107-8d8361195505",
+        "cc5e3d99-ef21-47e9-9742-6245b81bcf93",
+        "aac85643-cd55-45c4-b011-3ea83e244ac9",
+        "a19e0b25-3cfe-45fe-a704-c60a3b708279",
+        "30417e90-8161-4db4-89d8-165bd1fdfcde",
+        "84ce2ac7-744e-4909-a611-ba4b04883f02",
+        "eb27c076-7686-465a-8737-8722611486c5"
+      ],
+      "topArtists": [
+        "salvia palth",
+        "Øneheart",
+        "Mareux",
+        "Jack Stauber",
+        "Jordana",
+        "DVRST",
+        "Beach Bunny",
+        "beabadoobee",
+        "Lemon Demon",
+        "Ricky Montgomery",
+        "Pastel Ghost",
+        "Tally Hall"
+      ]
+    },
+    {
       "id": "world-a9cef55de7",
       "name": "Eurovision Wildcards",
       "description": "Maximalist pop bangers, electro-folk stompers, and unstoppable arena hooks.",
@@ -4592,6 +5677,69 @@
         "稲葉曇",
         "natori",
         "Goose house"
+      ]
+    },
+    {
+      "id": "world-b64bcfa094",
+      "name": "Groove & Riff Hammer",
+      "description": "Crushing melodic metal, pummeling drums, and arena-sized riffs.",
+      "channels": [
+        "metal"
+      ],
+      "moods": [
+        "aggressive",
+        "energetic"
+      ],
+      "moments": [
+        "workout",
+        "rage"
+      ],
+      "region": null,
+      "coreIds": [
+        "21a994bd-a5f5-40e8-bc15-721ccf1ca3e9",
+        "cb87c83b-76d6-4b15-9bc7-1b09e86271bc",
+        "f7933edc-9087-4531-8cd6-9fc51489059c",
+        "659852b9-37fb-4d40-b743-24c926e5e1ca",
+        "4e6a3624-a129-426f-911f-b9f800cb2508",
+        "36b7935f-9a1c-4533-a2bb-51b170a48184",
+        "107ebe46-5622-4043-aafa-2437cf257631",
+        "33ad9384-ab76-4872-aafa-f947e3929d8e",
+        "5aea549d-8973-4c9f-ab6d-59177485d85f",
+        "8f1d8564-e661-438e-8c86-3d1d26cc9915",
+        "52e0e73b-0f02-49bd-bec7-9707bda33dbb",
+        "4f99aaf2-3c93-4b7f-9957-0d2e83e93362",
+        "a1a1eb86-9300-4e05-b237-4d9ca9086a5d",
+        "08b909db-a7c7-4dba-9c0c-54cbe8e55047",
+        "99c40a75-d7cb-4a3c-88e0-079f924419ea",
+        "ac6f4c12-b253-4354-9449-44d4e406e8e9",
+        "8285d395-0e6e-4d70-b6e2-eb92c39f8630",
+        "ae8a79a3-cc04-4091-acae-ec7c3b96f845",
+        "98e381a1-2d58-416f-91dc-f1eb27858ab4",
+        "24e2333e-5be2-45ea-94a4-1e60c7a81048",
+        "2dd4579a-aaf6-45e1-b7bc-3b03b60652e1",
+        "485ee095-b155-4e94-b406-2622d759b35f",
+        "48770edd-9465-4b2a-958d-e4829c580318",
+        "bd6abef8-e8a3-4ae2-a7eb-873bdfa7d3bf",
+        "31390c0d-770d-4e44-bc70-1753fed17cbf",
+        "11e33850-1ff3-4ed7-aa15-c3f903555393",
+        "1422e785-ceeb-4009-b649-ed723691b4d0",
+        "b73ceba1-00a1-4128-96ef-1db11b36eef0",
+        "e20034e0-e41a-45f5-aea4-7838b660d3ff",
+        "f014884d-abf0-4874-8b26-3582b8ea26b0"
+      ],
+      "topArtists": [
+        "In Flames",
+        "Gojira",
+        "All That Remains",
+        "Soulfly",
+        "Avatar",
+        "Avenged Sevenfold",
+        "Killer Be Killed",
+        "Bullet for My Valentine",
+        "Lamb of God",
+        "Machine Head",
+        "Slayer",
+        "Heaven Shall Burn"
       ]
     },
     {
@@ -4911,6 +6059,70 @@
         "Richard & Linda Thompson",
         "Goodnight, Texas",
         "Big & Rich"
+      ]
+    },
+    {
+      "id": "world-c03a1c8b8b",
+      "name": "Coastal Indie Breeze",
+      "description": "Crisp guitar pop, soulful hooks, and sunny southern-hemisphere indie.",
+      "channels": [
+        "indie-alternative",
+        "pop"
+      ],
+      "moods": [
+        "feel-good",
+        "upbeat"
+      ],
+      "moments": [
+        "road-trip",
+        "chill"
+      ],
+      "region": null,
+      "coreIds": [
+        "26dfba9b-bcfd-4ce8-a5e0-b8f6bb786a2b",
+        "477fb2e0-259f-48f6-8773-f112dfa2be21",
+        "ef5aa5a2-bbb7-4912-8f2d-486abdb4be91",
+        "e0bf752f-cbcf-4462-8620-9350ae5207fa",
+        "9484d627-4284-467c-8520-0f1e215c458a",
+        "4a0c1938-d101-4722-99b4-cb2b43d89786",
+        "934718d1-1ec2-4010-b622-759962080189",
+        "91d63618-0470-453d-8ffb-633b382460d0",
+        "a8adfa55-e8e6-47a6-a753-349e15e6d022",
+        "f94318f5-4db3-4243-a5b5-5bb6df481c00",
+        "fa0fa58c-7452-42fd-b57d-8e3bb0617c7b",
+        "ee71a494-3268-46b4-a173-3fa87440a6d8",
+        "4b837e5a-ea47-42b8-90c8-1db799aa4f5f",
+        "b15bce6b-1db6-45bc-a0e2-5651f3c29659",
+        "f520c225-4db0-4056-8e01-416608be534e",
+        "2504514a-c9f6-4ac9-91bb-cb95c6fe4301",
+        "55acd7cf-47d7-4398-8aca-c5ae53da8f2b",
+        "43fce20b-889f-49c3-9776-73dbc166e533",
+        "953877b8-7a60-427d-9eaf-f27a55e10072",
+        "1a0b8d14-53a1-418b-acaf-6bc3d1344384",
+        "d1e867bb-c41e-4f29-874b-a9554faa2d7e",
+        "63763c03-e7af-48a1-b14c-a76c17fdc248",
+        "710c431b-6e35-498c-b099-5ca76f1c86d1",
+        "464a353a-388e-4377-90cb-e016b80edf45",
+        "fe0828a7-6d1b-4a5d-a750-79b76c0519dc",
+        "fd3dd76d-e1fb-41ed-8db9-4cd84e9775ae",
+        "222a1c90-5fcf-419c-8516-30b7f63b8db9",
+        "446ce4d5-cb0e-48fd-b1bc-b0ea9ccd41a0",
+        "b14c89b6-9fd7-4104-9d68-013e3f043ad2",
+        "62af3aa1-412b-43ce-82e8-0cd1c343f5f2"
+      ],
+      "topArtists": [
+        "San Cisco",
+        "Powderfinger",
+        "Matt Corby",
+        "Sylvan Esso",
+        "WILLOW",
+        "Boy & Bear",
+        "The Preatures",
+        "The Jungle Giants",
+        "Maggie Rogers",
+        "Jarryd James",
+        "Hilltop Hoods",
+        "Ben Lee"
       ]
     },
     {
@@ -6120,6 +7332,70 @@
         "Weather Report",
         "Jean‐Luc Ponty",
         "Genesis"
+      ]
+    },
+    {
+      "id": "world-d8f658a47c",
+      "name": "2010s Blog Favorites",
+      "description": "Shimmering synths, clever percussion, and sleek indie-pop earworms.",
+      "channels": [
+        "indie-alternative",
+        "electronic"
+      ],
+      "moods": [
+        "upbeat",
+        "nostalgic"
+      ],
+      "moments": [
+        "chill",
+        "road-trip"
+      ],
+      "region": null,
+      "coreIds": [
+        "5a429ce3-56b6-4896-a552-eb6d4b672437",
+        "34d3492a-ef91-40e7-8571-cf803aa78858",
+        "5bb2b807-ea84-4754-92d0-006c5d996662",
+        "8fd00c82-ca42-4499-b218-05d947d80d12",
+        "0006fc51-adb4-4417-b8fb-7b954b853923",
+        "7144393d-9fdc-4b81-92c4-4e3272916253",
+        "9fcb036b-2cbd-455e-87e0-598b397da4a7",
+        "62629a14-a68d-4a17-94e8-698085d6b1ec",
+        "53cc9989-4867-44a3-8a38-ca1fd002cb5b",
+        "9aca978c-b452-4ff7-8ae1-70d6f8482dec",
+        "e9793483-058e-4329-b340-4f6a5282e0e6",
+        "c6865014-d8f0-4913-9779-1cbd6dcd92b2",
+        "de1ffa10-6798-46d5-ba9c-01dae6d410a7",
+        "121690b4-d32b-4ee2-9b50-3b89e0a59291",
+        "1ec85e54-4747-428d-a732-6fba50d24aa5",
+        "305dddf3-d104-48e1-bd62-0c59b736abb5",
+        "f55f6b8b-0de3-446b-8894-dd53845eccfb",
+        "8f5ecd03-2166-4f17-a0e2-b7137b850c02",
+        "a7ddebd0-616c-4419-8f18-1fb107cc0da8",
+        "6ed9598a-4409-4a7a-92a6-e655839298a8",
+        "4e4fe468-a0ad-4d5e-88fb-9021f26e2695",
+        "dee42d61-3d28-48f0-8a59-58efda853668",
+        "28752449-8981-4ae9-8a56-3fe48341bbb4",
+        "2899fb87-1ceb-4f90-935f-976e77986842",
+        "b24c87bb-f87c-49cd-aa4d-780c2c3b1d66",
+        "8793749c-a8fe-48a0-a03d-b20ef9a393bf",
+        "cf999e24-44c6-4c0d-ba95-8e20669a84a8",
+        "ef846c1d-3b4b-47ac-a173-7e4f6df3d704",
+        "1d92a120-4a12-4718-ace9-6cab6914d020",
+        "e12c7a66-2745-444c-be7c-d7a9d1f95bc1"
+      ],
+      "topArtists": [
+        "Lykke Li",
+        "TV on the Radio",
+        "Burial",
+        "tUnE-yArDs",
+        "HAIM",
+        "CHVRCHES",
+        "Mr Little Jeans",
+        "Purity Ring",
+        "Class Actress",
+        "SBTRKT",
+        "Dagny",
+        "Shura"
       ]
     },
     {

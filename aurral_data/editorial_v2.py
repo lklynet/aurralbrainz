@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
@@ -202,12 +203,31 @@ class EditorialCatalog:
             if self.saved
             else None
         )
-        if prior and (prior[0] == window or window == "final"):
+        force_refresh = os.environ.get("REFRESH_EDITORIAL") == "1"
+        if prior and not force_refresh and (prior[0] == window or window == "final"):
             summary = json.loads(prior[1])
             tracks = json.loads(prior[2])
             if summary.get("image"):
                 self.used_images.add(summary["image"])
-            self._stage(summary, tracks)
+            before = json.dumps(summary, sort_keys=True, ensure_ascii=False)
+            summary["name"] = item.name
+            summary["description"] = item.description
+            summary["tier"] = item.tier
+            summary["channels"] = item.channels
+            summary["moods"] = item.moods
+            summary["moments"] = item.moments
+            if item.region:
+                summary["region"] = item.region
+            elif "region" in summary and item.region is None:
+                summary.pop("region", None)
+            if item.energy is not None:
+                summary["energy"] = item.energy
+            if item.valence is not None:
+                summary["valence"] = item.valence
+            if json.dumps(summary, sort_keys=True, ensure_ascii=False) != before:
+                self.save(window, summary, tracks, str(summary.get("version") or ""))
+            else:
+                self._stage(summary, tracks)
             return
 
         if not item.tracks:
