@@ -17,9 +17,9 @@ The origin server in `origin/server.ts` serves dictionary-compressed JSON docume
 
 | Path | Contents |
 |---|---|
-| `v1/artist/<mbid>` | Profile, albums (bootleg-only albums left out), appears-on (100), top tracks (20), similar artists (30) with their genres, listeners |
+| `v1/artist/<mbid>` | Profile, relations (members, member-of, subgroups, collaborations), albums (bootleg-only albums left out), appears-on (100), top tracks (20), similar artists (30) with their genres, listeners |
 | `v1/recording/<mbid>/similar` | Up to 30 ranked tracks for a recording MBID. Each entry in `tracks` has the track search fields, artist genres and a score between 0 and 1. A recording without matches returns an empty list. |
-| `v1/album/<mbid>` | Release group with every release and track, per-track artist credits and popular flags, album listeners, and record labels |
+| `v1/album/<mbid>` | Release group with every release and track, per-track artist credits and popular flags, recording liner notes (`recordingCredits` and `recordingRelations` for samples, remixes, and covers), album listeners, and record labels |
 | `v1/label/<mbid>` | Record label profile, redirects, and paginated release catalog (`limit`, `offset`, `type`, `sort`) |
 | `v1/genre/<slug>` | Top 200 artists in the genre by tag fit and listeners |
 | `v1/genres` | Genre index |
