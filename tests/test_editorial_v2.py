@@ -807,6 +807,109 @@ class EditorialV2Test(unittest.TestCase):
         self.assertNotIn(acoustic_ballad, picked)
         self.assertNotIn(quiet_interlude, picked)
 
+    def test_female_rage_excludes_male_and_untagged_rock_artists(self):
+        today = date(2026, 4, 15)
+        artist_meta_rows = []
+        tag_rows = []
+
+        for i in range(1, 20):
+            aid, _, _ = self._insert_track(
+                idx=600 + i,
+                artist_name=f"Solo Woman {i}",
+                title=f"Scream {i}",
+                genres=["Alternative Rock", "Grunge"],
+                year=1998,
+                listeners=5000 - i * 10,
+            )
+            artist_meta_rows.append([aid, "Female", "Person", 1995, "", "", "", "", "", ""])
+
+        for i in range(1, 12):
+            aid, _, _ = self._insert_track(
+                idx=630 + i,
+                artist_name=f"Frontwoman Band {i}",
+                title=f"Riot {i}",
+                genres=["Punk Rock", "Alternative Rock"],
+                year=2002,
+                listeners=4800 - i * 10,
+            )
+            artist_meta_rows.append([aid, "Female", "Group", 2000, "", "", "", "", "", ""])
+
+        tagged_band, _, tagged_rid = self._insert_track(
+            idx=660,
+            artist_name="Tagged Frontwoman Band",
+            title="Glass Shatter",
+            genres=["Punk Rock", "Alternative Rock"],
+            year=1999,
+            listeners=12_000,
+        )
+        tag_rows.append(["artist", tagged_band, "female vocals", 5])
+
+        riot_band, _, riot_rid = self._insert_track(
+            idx=661,
+            artist_name="Riot Band",
+            title="Burn It Down",
+            genres=["Riot Grrrl", "Punk Rock"],
+            year=1994,
+            listeners=11_000,
+        )
+
+        male_band, _, male_band_rid = self._insert_track(
+            idx=662,
+            artist_name="Foo Fighters",
+            title="Everlong",
+            genres=["Alternative Rock", "Grunge", "Punk Rock"],
+            year=1997,
+            listeners=900_000,
+        )
+        artist_meta_rows.append([male_band, "Male", "Group", 1994, "", "", "", "", "", ""])
+        tag_rows.append(["artist", male_band, "female vocals", 1])
+
+        male_solo, _, male_solo_rid = self._insert_track(
+            idx=663,
+            artist_name="Iggy Pop",
+            title="Lust for Life",
+            genres=["Punk Rock", "Alternative Rock"],
+            year=1977,
+            listeners=800_000,
+        )
+        artist_meta_rows.append([male_solo, "Male", "Person", 1967, "", "", "", "", "", ""])
+
+        _, _, untagged_duo_rid = self._insert_track(
+            idx=664,
+            artist_name="The White Stripes",
+            title="Seven Nation Army",
+            genres=["Alternative Rock", "Grunge", "Punk Rock"],
+            year=2003,
+            listeners=950_000,
+        )
+
+        load_editorial_meta(
+            self.con,
+            EditorialMetaPaths(
+                artist_meta=write_csv(self.dir / "female_artist_meta.csv", artist_meta_rows),
+                entity_tags=write_csv(self.dir / "female_entity_tags.csv", tag_rows),
+            ),
+        )
+        build_editorial_tracks(self.con, today, set())
+        prepare_editorial_views(self.con)
+
+        items = {item.id: item for item in mood_editions(self.con, today)}
+        self.assertIn("mood-female-rage", items)
+        picked = {t["recordingId"] for t in items["mood-female-rage"].tracks}
+        self.assertIn(tagged_rid, picked)
+        self.assertIn(riot_rid, picked)
+        self.assertNotIn(male_band_rid, picked)
+        self.assertNotIn(male_solo_rid, picked)
+        self.assertNotIn(untagged_duo_rid, picked)
+
+        women = {item.id: item for item in women_editions(self.con, today)}
+        self.assertIn("women-rock", women)
+        women_picked = {t["recordingId"] for t in women["women-rock"].tracks}
+        self.assertIn(tagged_rid, women_picked)
+        self.assertNotIn(male_band_rid, women_picked)
+        self.assertNotIn(male_solo_rid, women_picked)
+        self.assertNotIn(untagged_duo_rid, women_picked)
+
 
 if __name__ == "__main__":
     unittest.main()

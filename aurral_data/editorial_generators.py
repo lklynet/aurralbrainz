@@ -152,6 +152,19 @@ def _featured_artists(tracks: list[dict], limit: int = 3) -> list[str]:
     return out
 
 
+FEMALE_VOCAL_TAGS = (
+    "female vocals",
+    "female vocalists",
+    "female fronted",
+    "female vocalist",
+    "female fronted rock",
+    "female fronted metal",
+    "frontwoman",
+    "all-female",
+    "girl band",
+)
+
+
 def prepare_editorial_views(con: duckdb.DuckDBPyConnection) -> None:
     raw_genres = [
         row[0] for row in con.execute("SELECT DISTINCT unnest(genres) FROM editorial_tracks").fetchall()
@@ -193,6 +206,33 @@ def prepare_editorial_views(con: duckdb.DuckDBPyConnection) -> None:
         """)
     else:
         con.execute("CREATE OR REPLACE TEMP TABLE ed_artist_areas (artist UUID, area_key VARCHAR, exact INTEGER)")
+
+    has_meta = _table_exists(con, "ed_artist_meta")
+    has_tags = _table_exists(con, "ed_entity_tags")
+    parts: list[str] = ["SELECT artist FROM ed_artist_genre_keys WHERE slug = 'riot-grrrl'"]
+    params: dict[str, object] = {}
+    if has_meta:
+        parts.append("SELECT artist FROM ed_artist_meta WHERE gender = 'Female'")
+    if has_tags:
+        parts.append(
+            "SELECT entity AS artist FROM ed_entity_tags WHERE kind = 'artist' AND lower(tag) IN (SELECT unnest($ftags::VARCHAR[]))"
+        )
+        params["ftags"] = list(FEMALE_VOCAL_TAGS)
+    union_sql = " UNION ".join(parts)
+    if has_meta:
+        con.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE ed_female_artists AS
+            WITH candidates AS ({union_sql})
+            SELECT c.artist
+            FROM candidates c
+            LEFT JOIN ed_artist_meta m ON m.artist = c.artist
+            WHERE coalesce(m.gender, '') != 'Male'
+            """,
+            params,
+        )
+    else:
+        con.execute(f"CREATE OR REPLACE TEMP TABLE ed_female_artists AS {union_sql}", params)
 
 
 def _resolve_anchors(
@@ -258,10 +298,13 @@ def mood_editions(
 ) -> list[EditorialItem]:
     week = friday(today).toordinal() // 7
     has_tags = _table_exists(con, "ed_entity_tags") and con.execute("SELECT count(*) FROM ed_entity_tags").fetchone()[0] > 0
+    has_female = _table_exists(con, "ed_female_artists") and con.execute("SELECT count(*) FROM ed_female_artists").fetchone()[0] > 0
     resolved_anchors = _resolve_anchors(con, {r.id: r.anchors for r in MOOD_RECIPES if r.anchors})
     items: list[EditorialItem] = []
 
     for recipe in MOOD_RECIPES:
+        if recipe.female_only and not has_female:
+            continue
         anchors = resolved_anchors.get(recipe.id, set())
         graph_scores = _expand_graph(anchors, related or {})
         graph_ids = sorted(set(graph_scores) | anchors)
@@ -334,6 +377,8 @@ def mood_editions(
         if graph_ids:
             params["graph_ids"] = graph_ids
 
+        female_join = "JOIN ed_female_artists fa ON fa.artist = t.artist" if recipe.female_only else ""
+        graph_order = "(t.recording_id IN (SELECT unnest($graph_ids::VARCHAR[]))) DESC," if graph_ids else ""
         rows = con.execute(f"""
             WITH {tag_cte}
             genre_hits AS (
@@ -346,12 +391,17 @@ def mood_editions(
                    coalesce(gm.genre_hits, 0) AS genre_hits,
                    {tag_expr} AS tag_weight
             FROM editorial_tracks t
+            {female_join}
             LEFT JOIN genre_hits gm ON gm.artist = t.artist
             {tag_join}
             WHERE {' AND '.join(clauses)}
               AND ({' OR '.join(match_parts)})
               {excl_clause}
-            ORDER BY ({tag_expr} > 0) DESC, gm.genre_hits DESC NULLS LAST, t.listeners DESC, t.recording_id
+            QUALIFY row_number() OVER (
+                PARTITION BY t.artist
+                ORDER BY {graph_order} ({tag_expr} > 0) DESC, t.listeners DESC, t.recording_id
+            ) <= 5
+            ORDER BY {graph_order} ({tag_expr} > 0) DESC, gm.genre_hits DESC NULLS LAST, t.listeners DESC, t.recording_id
             LIMIT 1200
         """, params).fetchall()
 
@@ -400,7 +450,7 @@ def mood_editions(
                 candidates.append((score, track))
 
         arc = "wave"
-        if "workout" in recipe.moments:
+        if recipe.moments and recipe.moments[0] == "workout":
             arc = "ramp"
         elif "sleep" in recipe.moments:
             arc = "settle"
@@ -934,8 +984,8 @@ def women_editions(
     today: date,
     related: Mapping[str, Mapping[str, float]] | None = None,
 ) -> list[EditorialItem]:
-    if not _table_exists(con, "ed_artist_meta") or con.execute(
-        "SELECT count(*) FROM ed_artist_meta WHERE gender = 'Female'"
+    if not _table_exists(con, "ed_female_artists") or con.execute(
+        "SELECT count(*) FROM ed_female_artists"
     ).fetchone()[0] == 0:
         return []
     month = today.year * 12 + today.month
@@ -950,10 +1000,13 @@ def women_editions(
             )
             SELECT {TRACK_SELECT}, gh.g_hits
             FROM editorial_tracks t
-            JOIN ed_artist_meta m ON m.artist = t.artist
+            JOIN ed_female_artists fa ON fa.artist = t.artist
             JOIN genre_hits gh ON gh.artist = t.artist
-            WHERE m.gender = 'Female'
-              AND t.is_studio AND NOT t.is_va AND NOT t.is_reissue
+            WHERE t.is_studio AND NOT t.is_va AND NOT t.is_reissue
+            QUALIFY row_number() OVER (
+                PARTITION BY t.artist
+                ORDER BY t.listeners DESC, t.recording_id
+            ) <= 5
             ORDER BY t.listeners DESC, gh.g_hits DESC, t.recording_id
             LIMIT 800
         """, {"genres": list(recipe.genres)}).fetchall()
