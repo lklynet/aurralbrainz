@@ -943,6 +943,67 @@ function relatedTracks(stores: Stores, recording: string) {
   }));
 }
 
+const UUID_KEY = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
+function decodeAudioHints(bytes: Uint8Array) {
+  const f = (i: number) => Math.round(((bytes[i] ?? 0) / 255) * 1000) / 1000;
+  const danceable = f(0);
+  const acoustic = f(1);
+  const aggressive = f(2);
+  const electronic = f(3);
+  const happy = f(4);
+  const party = f(5);
+  const relaxed = f(6);
+  const sad = f(7);
+  const instrumental = f(8);
+  const bright = f(9);
+  const confidence = f(10);
+  const energy = Math.max(
+    0,
+    Math.min(100, Math.round((0.3 * danceable + 0.3 * aggressive + 0.2 * party + 0.2 * (1 - relaxed)) * 100)),
+  );
+  const valence = Math.max(
+    0,
+    Math.min(100, Math.round((0.45 * happy + 0.25 * party + 0.15 * bright + 0.15 * (1 - sad)) * 100)),
+  );
+  return {
+    energy,
+    valence,
+    danceable,
+    acoustic,
+    aggressive,
+    electronic,
+    happy,
+    party,
+    relaxed,
+    sad,
+    instrumental,
+    bright,
+    confidence,
+  };
+}
+
+function lookupAudioHints(db: DatabaseSync, ids: string[]) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'audio_hints'").get()) {
+    return {};
+  }
+  const buffers = ids.map((id) => Buffer.from(id.replaceAll("-", ""), "hex"));
+  const rows = db
+    .prepare(
+      `SELECT lower(hex(recording)) AS recording, features FROM audio_hints WHERE recording IN (${buffers.map(() => "?").join(", ")})`,
+    )
+    .all(...buffers) as RawRow[];
+  const out: Record<string, ReturnType<typeof decodeAudioHints>> = {};
+  for (const row of rows) {
+    const id = toUuid(asString(row.recording));
+    const bytes = asBytes(row.features);
+    if (id && bytes && bytes.byteLength === 11) {
+      out[id] = decodeAudioHints(bytes);
+    }
+  }
+  return out;
+}
+
 function lookupIds(db: DatabaseSync, keys: string[]) {
   const rows = db
     .prepare(
@@ -1183,6 +1244,30 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         return;
       }
       sendJson(req, res, 200, { tracks: relatedTracks(stores, related[1]) }, DOC_CACHE_CONTROL);
+      return;
+    }
+
+    if (path === "/v1/audio") {
+      const ids = [...new Set((url.searchParams.get("ids") ?? "").split(",").map((id) => id.trim().toLowerCase()))]
+        .filter((id) => UUID_KEY.test(id))
+        .sort()
+        .slice(0, MAX_ID_KEYS);
+      if (ids.length === 0) {
+        sendJson(req, res, 200, { audio: {} }, "no-store");
+        return;
+      }
+      if (!limiter.allow(`audio:${clientIp(req)}`)) {
+        sendJson(req, res, 429, { error: "Too many requests" }, "no-store", { "Retry-After": "60" });
+        return;
+      }
+      const hasTable = Boolean(stores.tracks.prepare("SELECT 1 FROM sqlite_master WHERE name = 'audio_hints'").get());
+      sendJson(
+        req,
+        res,
+        200,
+        { audio: hasTable ? lookupAudioHints(stores.tracks, ids) : {} },
+        hasTable ? DOC_CACHE_CONTROL : "no-store",
+      );
       return;
     }
 

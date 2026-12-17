@@ -610,3 +610,32 @@ it("serves ranked related recordings against the current catalog and rejects emp
   assert.equal(results[1].score, 1 / 3);
   assert.deepEqual(await (await fetch(url.replace(recording, last))).json(), { tracks: [] });
 });
+
+it("serves diffused audio hints by recording MBID and rejects empty snapshots", async () => {
+  const { dir, baseUrl } = await createTestEnv();
+  const rec = "11111111-2222-3333-4444-555555555555";
+  assert.deepEqual(await (await fetch(`${baseUrl}/v1/audio?ids=${rec}`)).json(), { audio: {} });
+
+  const path = join(dir, "audio.sqlite");
+  const delta = new DatabaseSync(path);
+  delta.exec("CREATE TABLE audio_hints (recording BLOB PRIMARY KEY, features BLOB NOT NULL)");
+  delta.prepare("INSERT INTO audio_hints VALUES (?, ?)").run(
+    Buffer.from(rec.replaceAll("-", ""), "hex"),
+    Buffer.from([204, 51, 102, 179, 153, 128, 77, 26, 230, 191, 255]),
+  );
+  applyDeltaFile(dir, "audio", path, 0);
+  delta.exec("DELETE FROM audio_hints");
+  delta.close();
+  assert.throws(() => applyDeltaFile(dir, "audio", path, 0), /Empty/);
+
+  const res = await fetch(`${baseUrl}/v1/audio?ids=${rec},not-a-uuid`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("cache-control") ?? "", /public/);
+  const body = (await res.json()) as { audio: Record<string, { energy: number; valence: number; instrumental: number; confidence: number }> };
+  const hint = body.audio[rec];
+  assert.ok(hint);
+  assert.equal(hint.energy, 60);
+  assert.equal(hint.valence, 64);
+  assert.ok(Math.abs(hint.instrumental - 0.902) < 0.01);
+  assert.equal(hint.confidence, 1);
+});

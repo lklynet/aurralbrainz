@@ -33,6 +33,7 @@ The origin server in `origin/server.ts` serves dictionary-compressed JSON docume
 | `v1/search/artist`, `/album`, `/track`, `/label` | Per-kind FTS5 search (track and album search accept `artist=` to filter) |
 | `v1/shows?artist=`, `v1/shows?lat=&lon=` | Tour dates by artist MBID or regional candidates by whole-degree coordinates. Clients filter by distance locally. |
 | `v1/ids?keys=` | Up to 100 keys per request: `isrc:<code>` returns the recording, its best-known album, and its artist; `deezer-album:<id>` returns the album and artist; `deezer-artist:<id>` returns the artist |
+| `v1/audio?ids=` | Up to 100 recording MBIDs per request: returns diffused AcousticBrainz audio hints (`energy`, `valence`, 10 mood/timbre scores, and `confidence`) |
 | `_meta/status.json` | Latest pipeline run status, MusicBrainz watermark, and catalog counts (`no-store`) |
 
 Merged MBIDs resolve via alias/redirect tables so old IDs keep working. Non-Latin artist, album, and track names prefer MusicBrainz's English/Latin aliases for display while preserving native-script aliases and indexing both scripts for cross-script search. Listener counts keep one significant figure and lists sort deterministically so unchanged docs produce identical bytes and keep caches warm.
