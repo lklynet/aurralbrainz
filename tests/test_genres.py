@@ -276,6 +276,79 @@ class GenresTest(unittest.TestCase):
             ],
         )
 
+    def test_format_genre_name_and_order_preserving_format_genres(self):
+        self.assertEqual(genres.format_genre_name("children's music"), "Children's Music")
+        self.assertEqual(genres.format_genre_name("kayōkyoku"), "Kayōkyoku")
+        self.assertEqual(genres.format_genre_name("edm"), "EDM")
+        self.assertEqual(genres.format_genre_name("aor"), "AOR")
+        self.assertEqual(genres.format_genre_name("uk garage"), "UK Garage")
+        self.assertEqual(genres.format_genre_name("hi-nrg"), "Hi-NRG")
+        self.assertEqual(genres.format_genre_name("black 'n' roll"), "Black 'n' Roll")
+        self.assertEqual(genres.format_genre_name("canzone d'autore"), "Canzone d'Autore")
+        self.assertEqual(genres.format_genre_name("funk de bh"), "Funk de BH")
+        self.assertEqual(genres.format_genre_name("rock and roll"), "Rock and Roll")
+        self.assertEqual(genres.format_genre_name("5th wave emo"), "5th Wave Emo")
+        self.assertEqual(
+            genres.format_genres(["rock", "Pop-Rock", "pop rock", "indie rock", "edm"]),
+            ["Rock", "Pop-Rock", "Indie Rock", "EDM"],
+        )
+
+    def test_sync_entity_genres_ranks_updates_and_clears_removed_genres(self):
+        spec_core = ", ".join(f'"{c}" {k}' for c, k in build.SCHEMAS["core"][1].items())
+        spec_album = ", ".join(f'"{c}" {k}' for c, k in build.SCHEMAS["album_docs"][1].items()) + build.EXTRA_COLUMNS["album_docs"]
+        self.con.execute(f"CREATE OR REPLACE TABLE core ({spec_core})")
+        self.con.execute(f"CREATE OR REPLACE TABLE album_docs ({spec_album})")
+
+        a1, a2, rg1, rg2 = artist_id(1), artist_id(2), artist_id(10), artist_id(11)
+        self.con.execute(
+            "INSERT INTO core VALUES (?, 'Bowie', NULL, ['Alternative Rock', 'Rock'], ?), (?, 'Removed', NULL, ['Punk'], ?)",
+            [
+                a1, json.dumps({"id": a1, "genres": ["Alternative Rock", "Rock"]}),
+                a2, json.dumps({"id": a2, "genres": ["Punk"]}),
+            ],
+        )
+        self.con.execute(
+            "INSERT INTO album_docs (rg, doc, aliases, dirty) VALUES (?, ?, [], false), (?, ?, [], false)",
+            [
+                rg1, json.dumps({"id": rg1, "genres": ["Alternative Rock", "Children'S Music"]}),
+                rg2, json.dumps({"id": rg2, "genres": ["Rock"]}),
+            ],
+        )
+
+        artist_csv = self.folder / "artist_counts.csv"
+        with artist_csv.open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([a1, "Rock", 40])
+            writer.writerow([a1, "AOR", 15])
+            writer.writerow([a1, "Ambient", 15])
+        rg_csv = self.folder / "rg_counts.csv"
+        with rg_csv.open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([rg1, "Children's Music", 12])
+            writer.writerow([rg1, "Pop", 4])
+
+        result = genres.sync_entity_genres(self.con, artist_csv, rg_csv)
+        self.assertEqual(result, {"artists": 2, "albums": 2})
+
+        core_rows = {
+            row[0]: (row[1], json.loads(row[2])["genres"])
+            for row in self.con.execute("SELECT id::VARCHAR, genres, doc FROM core").fetchall()
+        }
+        self.assertEqual(core_rows[a1], (["Rock", "Ambient", "AOR"], ["Rock", "Ambient", "AOR"]))
+        self.assertEqual(core_rows[a2], ([], []))
+
+        album_rows = {
+            row[0]: (json.loads(row[1])["genres"], row[2])
+            for row in self.con.execute("SELECT rg::VARCHAR, doc, dirty FROM album_docs").fetchall()
+        }
+        self.assertEqual(album_rows[rg1], (["Children's Music", "Pop"], True))
+        self.assertEqual(album_rows[rg2], ([], True))
+
+        # Running again with identical counts is a no-op.
+        self.con.execute("UPDATE album_docs SET dirty = false")
+        second = genres.sync_entity_genres(self.con, artist_csv, rg_csv)
+        self.assertEqual(second, {"artists": 0, "albums": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,6 +158,10 @@ const DOCS_SCHEMA = `
     alias TEXT PRIMARY KEY,
     target TEXT NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS genres (
+    key TEXT PRIMARY KEY,
+    genres TEXT NOT NULL
+  ) WITHOUT ROWID;
 `;
 
 const IDS_SCHEMA = `
@@ -289,15 +293,29 @@ export function applyDeltaFile(dataDir: string, mode: ApplyMode, deltaPath: stri
         const clearDocs = db.prepare(
           "DELETE FROM main.docs WHERE key IN (SELECT alias FROM delta.aliases WHERE rowid > ? AND rowid <= ?)",
         );
+        const clearGenres = db.prepare(
+          "DELETE FROM main.genres WHERE key IN (SELECT alias FROM delta.aliases WHERE rowid > ? AND rowid <= ?)",
+        );
         aliasesCount = runByRowid(db, "aliases", (lo, hi) => {
           clearDocs.run(lo, hi);
+          clearGenres.run(lo, hi);
+          stmt.run(lo, hi);
+        });
+      }
+
+      let genresCount = 0;
+      if (deltaTableExists(db, "genres")) {
+        const stmt = db.prepare(
+          "INSERT OR REPLACE INTO main.genres (key, genres) SELECT key, genres FROM delta.genres WHERE rowid > ? AND rowid <= ?",
+        );
+        genresCount = runByRowid(db, "genres", (lo, hi) => {
           stmt.run(lo, hi);
         });
       }
 
       db.exec("DETACH DATABASE delta");
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      return { mode, upserts: docsCount, aliases: aliasesCount, meta: metaCount, deletes: 0 };
+      return { mode, upserts: docsCount, aliases: aliasesCount, meta: metaCount, genres: genresCount, deletes: 0 };
     } finally {
       db.close();
     }

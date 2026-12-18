@@ -15,7 +15,14 @@ from urllib.parse import quote, unquote
 
 import duckdb
 
-from genres import export as export_genres, genre_artists, genre_key
+from genres import (
+    export as export_genres,
+    export_release_group_genres,
+    format_genres,
+    genre_artists,
+    genre_key,
+    sync_entity_genres,
+)
 from origin_sync import (
     CODEC_PLAIN,
     compress_doc,
@@ -502,7 +509,7 @@ def stage_artists(artists_file: Path, out: dict[str, Writer]) -> list[str]:
             "sortName": clean(artist.get("sortname") or resolved_name),
             "type": clean(artist.get("type")) or None, "status": clean(artist.get("status")) or None,
             "disambiguation": clean(artist.get("disambiguation")), "overview": clean(artist.get("overview")),
-            "genres": clean_list(artist.get("genres")), "aliases": aliases,
+            "genres": format_genres(artist.get("genres")), "aliases": aliases,
             "images": single_artist_images(artist_image), "links": links(artist.get("links")), "rating": rating(artist.get("rating")),
             "oldIds": clean_list(artist.get("oldids")),
         }
@@ -833,6 +840,7 @@ class Publisher:
         self.sample = Writer(work / "sample.jsonl") if dry_run else None
         self.docs: list[tuple[str, bytes, int, str]] = []
         self.aliases: list[tuple[str, str]] = []
+        self.genres: list[tuple[str, str]] = []
         self.hashes: list[tuple[str, str]] = []
         self.changed = 0
         self.uploaded = 0
@@ -860,6 +868,10 @@ class Publisher:
             if key == canonical:
                 body, codec = compress_doc(raw, self.zdict)
                 self.docs.append((key, body, codec, digest))
+                if path.startswith(("artist/", "album/")):
+                    self.genres.append(
+                        (key, json.dumps(document.get("genres") or [], separators=(",", ":"), ensure_ascii=False))
+                    )
             else:
                 self.aliases.append((key, canonical))
             self.hashes.append((key, digest))
@@ -872,17 +884,20 @@ class Publisher:
         if self.seed_db is not None:
             self.seed_db.executemany("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?)", self.docs)
             self.seed_db.executemany("INSERT OR REPLACE INTO aliases VALUES (?, ?)", self.aliases)
+            if self.genres:
+                self.seed_db.executemany("INSERT OR REPLACE INTO genres VALUES (?, ?)", self.genres)
             self.seed_db.commit()
             self.record(self.hashes)
         else:
             path = Path(self.staging.name) / f"{len(self.deltas)}.sqlite"
-            write_docs_delta(path, self.docs, self.aliases)
+            write_docs_delta(path, self.docs, self.aliases, genres=self.genres)
             if self.bulk:
                 self.push(path, self.hashes)
             else:
                 self.deltas.append((path, self.hashes))
         self.docs.clear()
         self.aliases.clear()
+        self.genres.clear()
         self.hashes = []
 
     def record(self, hashes: list[tuple[str, str]]) -> None:
@@ -1041,7 +1056,7 @@ def album_document(album: dict, names: dict[str, str]) -> dict:
         "id": album["id"], "title": resolved_title,
         "artistId": clean(album.get("artistid")) or (artists[0]["id"] if artists else None), "artists": artists,
         "type": clean(album.get("type")) or "Album", "secondaryTypes": clean_list(album.get("secondarytypes")),
-        "releaseDate": release_date(album.get("releasedate")), "genres": clean_list(album.get("genres")),
+        "releaseDate": release_date(album.get("releasedate")), "genres": format_genres(album.get("genres")),
         "aliases": album_aliases, "overview": clean(album.get("overview")),
         "images": album_images, "cover": album_cover(album_images), "links": links(album.get("links")),
         "artworkLinks": clean_list(canonical_release(album.get("releases") or []).get("artworklinks")),
@@ -1117,8 +1132,94 @@ def publish_albums(publisher: Publisher, only: set[str] | None) -> None:
     con.close()
 
 
-def publish_genres(publisher: Publisher) -> None:
-    counts_path, subgenres_path = asyncio.run(export_genres(work / "genres"))
+def sync_genres(dry_run: bool = False) -> dict[str, int]:
+    counts_path, _ = asyncio.run(export_genres(work / "genres"))
+    rg_counts_path = asyncio.run(export_release_group_genres(work / "genres"))
+    con = connect()
+    try:
+        if dry_run:
+            con.begin()
+        result = sync_entity_genres(con, counts_path, rg_counts_path)
+        if dry_run:
+            con.rollback()
+        log(f"sync-genres: {result['artists']} artists, {result['albums']} albums changed{' (dry run)' if dry_run else ''}")
+        return result
+    finally:
+        con.close()
+
+
+def backfill_genre_lookup(dry_run: bool = False) -> int:
+    seed = os.environ.get("ORIGIN_SEED_DB")
+    if not dry_run and not seed and not origin_enabled():
+        raise RuntimeError("Configure ORIGIN_SSH or ORIGIN_LOCAL_DIR before publishing")
+    con = connect()
+    seed_db = open_seed_docs_db(Path(seed), load_zdict(work, work / "build.duckdb")) if seed and not dry_run else None
+    if not dry_run and seed_db is None:
+        (work / "tmp").mkdir(parents=True, exist_ok=True)
+    staging = tempfile.TemporaryDirectory(dir=work / "tmp") if not dry_run and seed_db is None else None
+    batch: list[tuple[str, str]] = []
+    total = 0
+    chunk_idx = 0
+
+    def flush_batch() -> None:
+        nonlocal chunk_idx
+        if not batch or dry_run:
+            batch.clear()
+            return
+        if seed_db is not None:
+            seed_db.executemany("INSERT OR REPLACE INTO genres VALUES (?, ?)", batch)
+            seed_db.commit()
+        else:
+            delta_path = Path(staging.name) / f"genres-{chunk_idx}.sqlite"
+            chunk_idx += 1
+            write_docs_delta(delta_path, [], [], genres=batch)
+            push_delta("docs", delta_path)
+            delta_path.unlink()
+        batch.clear()
+
+    try:
+        artist_cursor = con.execute("SELECT DISTINCT ON (id) id::VARCHAR, genres FROM core")
+        while rows := artist_cursor.fetchmany(25_000):
+            for mbid, genres_val in rows:
+                encoded = json.dumps(format_genres(genres_val), separators=(",", ":"), ensure_ascii=False)
+                batch.append((f"{VERSION}/artist/{mbid}", encoded))
+                total += 1
+                if len(batch) >= 50_000:
+                    flush_batch()
+        album_cursor = con.execute("""
+            SELECT
+                rg::VARCHAR,
+                CASE
+                    WHEN json_type(json_extract(doc, '$.genres')) = 'ARRAY'
+                    THEN json_extract(doc, '$.genres')::VARCHAR[]
+                    ELSE []::VARCHAR[]
+                END
+            FROM album_docs
+        """)
+        while rows := album_cursor.fetchmany(25_000):
+            for rg, genres_val in rows:
+                encoded = json.dumps(format_genres(genres_val), separators=(",", ":"), ensure_ascii=False)
+                batch.append((f"{VERSION}/album/{rg}", encoded))
+                total += 1
+                if len(batch) >= 50_000:
+                    flush_batch()
+        flush_batch()
+        log(f"backfill-genre-lookup: {total} entries{' (dry run)' if dry_run else ''}")
+        return total
+    finally:
+        con.close()
+        if seed_db is not None:
+            seed_db.close()
+        if staging is not None:
+            staging.cleanup()
+
+
+def publish_genres(publisher: Publisher, reuse_exports: bool = False) -> None:
+    genres_dir = work / "genres"
+    counts_path = genres_dir / "artist_genre_counts.csv"
+    subgenres_path = genres_dir / "genre_subgenres.csv"
+    if not (reuse_exports and counts_path.exists() and subgenres_path.exists()):
+        counts_path, subgenres_path = asyncio.run(export_genres(genres_dir))
     con = connect()
     rows = genre_artists(con, counts_path, subgenres_path, GENRE_ARTISTS_LIMIT)
     index = []
@@ -1644,7 +1745,11 @@ if __name__ == "__main__":
     elif stage == "albums":
         publish_albums(Publisher(dry_run), only)
     elif stage == "genres":
-        publish_genres(Publisher(dry_run))
+        publish_genres(Publisher(dry_run), reuse_exports="--reuse-exports" in sys.argv[2:])
+    elif stage == "sync-genres":
+        sync_genres(dry_run)
+    elif stage == "backfill-genre-lookup":
+        backfill_genre_lookup(dry_run)
     elif stage == "editorial":
         publish_editorial(Publisher(dry_run))
     elif stage == "refresh-editorial-durations":

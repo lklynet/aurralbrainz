@@ -946,6 +946,140 @@ function relatedTracks(stores: Stores, recording: string) {
 
 const UUID_KEY = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
+const GENRE_ACRONYMS: Record<string, string> = {
+  aor: "AOR",
+  asmr: "ASMR",
+  bh: "BH",
+  c86: "C86",
+  diy: "DIY",
+  dnb: "DnB",
+  eai: "EAI",
+  ebm: "EBM",
+  edm: "EDM",
+  fm: "FM",
+  idm: "IDM",
+  midi: "MIDI",
+  mpb: "MPB",
+  nrg: "NRG",
+  nwobhm: "NWOBHM",
+  opm: "OPM",
+  ost: "OST",
+  "r&b": "R&B",
+  rkt: "RKT",
+  tbm: "TBM",
+  uk: "UK",
+  uk82: "UK82",
+  ukg: "UKG",
+  us: "US",
+};
+
+const GENRE_CONNECTORS = new Set([
+  "'n'",
+  "a",
+  "à",
+  "and",
+  "au",
+  "aux",
+  "da",
+  "das",
+  "de",
+  "del",
+  "des",
+  "di",
+  "do",
+  "dos",
+  "du",
+  "e",
+  "el",
+  "en",
+  "et",
+  "in",
+  "la",
+  "le",
+  "les",
+  "of",
+  "on",
+  "the",
+  "to",
+  "y",
+]);
+
+function formatGenrePart(part: string): string {
+  const low = part.toLowerCase();
+  if (low in GENRE_ACRONYMS) return GENRE_ACRONYMS[low]!;
+  if (low.startsWith("d'") && low.length > 2) return `d'${formatGenrePart(low.slice(2))}`;
+  if (!low) return "";
+  return low[0]!.toUpperCase() + low.slice(1);
+}
+
+export function formatGenreName(raw: string): string {
+  const cleaned = raw.normalize("NFKC").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(" ")
+    .map((word, index) => {
+      const low = word.toLowerCase();
+      if (index > 0 && GENRE_CONNECTORS.has(low)) return low;
+      if (low in GENRE_ACRONYMS) return GENRE_ACRONYMS[low]!;
+      return word.split("-").map(formatGenrePart).join("-");
+    })
+    .join(" ");
+}
+
+function formatGenreList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of values) {
+    if (typeof item !== "string") continue;
+    const formatted = formatGenreName(item);
+    const key = formatted.toLowerCase().replace(/[\s_-]+/g, "");
+    if (!formatted || !key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(formatted);
+  }
+  return out;
+}
+
+function parseUuidCsv(raw: string | null): string[] {
+  return [...new Set((raw ?? "").split(",").map((id) => id.trim().toLowerCase()))]
+    .filter((id) => UUID_KEY.test(id))
+    .sort();
+}
+
+function lookupEntityGenres(
+  stores: Stores,
+  kind: "album" | "artist",
+  ids: string[],
+  hasGenresTable: boolean,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const genreStmt = hasGenresTable
+    ? stores.docs.prepare(
+        "SELECT genres FROM genres WHERE key = coalesce((SELECT target FROM aliases WHERE alias = ?), ?)",
+      )
+    : null;
+  for (const id of ids) {
+    const key = `v1/${kind}/${id}`;
+    if (genreStmt) {
+      const row = genreStmt.get(key, key) as RawRow | undefined;
+      if (row && typeof row.genres === "string") {
+        out[id] = formatGenreList(parseJsonArray(row.genres));
+        continue;
+      }
+    }
+    const doc = getDocByKey(stores.docs, key);
+    if (!doc) continue;
+    try {
+      const parsed = JSON.parse(decodeDoc(doc, stores.zdict).toString("utf-8")) as Record<string, unknown>;
+      out[id] = formatGenreList(parsed.genres);
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
 function decodeAudioHints(bytes: Uint8Array) {
   const f = (i: number) => Math.round(((bytes[i] ?? 0) / 255) * 1000) / 1000;
   const danceable = f(0);
@@ -1245,6 +1379,35 @@ export function createHandler(getStores: () => Stores, options: HandlerOptions =
         return;
       }
       sendJson(req, res, 200, { tracks: relatedTracks(stores, related[1]) }, DOC_CACHE_CONTROL);
+      return;
+    }
+
+    if (path === "/v1/genre-lookup") {
+      const rawAlbums = parseUuidCsv(url.searchParams.get("albums"));
+      const rawArtists = parseUuidCsv(url.searchParams.get("artists"));
+      const albumIds = rawAlbums.slice(0, MAX_ID_KEYS);
+      const artistIds = rawArtists.slice(0, Math.max(0, MAX_ID_KEYS - albumIds.length));
+      if (albumIds.length === 0 && artistIds.length === 0) {
+        sendJson(req, res, 200, { albums: {}, artists: {} }, "no-store");
+        return;
+      }
+      if (!limiter.allow(`genre-lookup:${clientIp(req)}`)) {
+        sendJson(req, res, 429, { error: "Too many requests" }, "no-store", { "Retry-After": "60" });
+        return;
+      }
+      const hasGenresTable = Boolean(
+        stores.docs.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'genres'").get(),
+      );
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          albums: lookupEntityGenres(stores, "album", albumIds, hasGenresTable),
+          artists: lookupEntityGenres(stores, "artist", artistIds, hasGenresTable),
+        },
+        DOC_CACHE_CONTROL,
+      );
       return;
     }
 
