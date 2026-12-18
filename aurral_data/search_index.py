@@ -13,7 +13,7 @@ from songs import songs
 
 root = Path(os.environ.get("DATA_DIR", Path(__file__).resolve().parent))
 work = Path(os.environ.get("WORK", root / "work"))
-TRACK_MIN_LISTENERS = int(os.environ.get("TRACK_MIN_LISTENERS", "25"))
+TRACK_MIN_LISTENERS = int(os.environ.get("TRACK_MIN_LISTENERS", "10"))
 MAX_ALIASES = 20
 MAX_GENRES = 8
 NON_ALNUM_RE = re.compile(r"[^\w]+|_", re.UNICODE)
