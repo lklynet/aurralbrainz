@@ -206,81 +206,144 @@ def _load_ranked_genre_table(con: duckdb.DuckDBPyConnection, table: str, path: P
     )
 
 
+HEX_BUCKETS = "0123456789abcdef"
+SYNC_CHUNK = 2_500
+
+
+def _apply_artist_genre_chunk(
+    con: duckdb.DuckDBPyConnection,
+    chunk: list[tuple[str, list[str]]],
+) -> None:
+    con.execute("CREATE OR REPLACE TEMP TABLE genre_artist_batch (id UUID, genres VARCHAR[])")
+    con.executemany("INSERT INTO genre_artist_batch VALUES (?, ?)", chunk)
+    rows = con.execute("""
+        SELECT c.id::VARCHAR, c.doc, b.genres
+        FROM core c
+        JOIN genre_artist_batch b ON b.id = c.id
+    """).fetchall()
+    updates = []
+    for mbid, doc_str, next_genres in rows:
+        doc = json.loads(doc_str)
+        doc["genres"] = list(next_genres)
+        updates.append((mbid, list(next_genres), json.dumps(doc, separators=(",", ":"), ensure_ascii=False)))
+    con.execute("DROP TABLE IF EXISTS genre_artist_batch")
+    if not updates:
+        return
+    con.execute("CREATE OR REPLACE TEMP TABLE genre_artist_updates (id UUID, genres VARCHAR[], doc VARCHAR)")
+    con.executemany("INSERT INTO genre_artist_updates VALUES (?, ?, ?)", updates)
+    con.execute("""
+        UPDATE core
+        SET genres = u.genres, doc = u.doc
+        FROM genre_artist_updates u
+        WHERE core.id = u.id
+    """)
+    con.execute("DROP TABLE IF EXISTS genre_artist_updates")
+
+
+def _apply_album_genre_chunk(
+    con: duckdb.DuckDBPyConnection,
+    chunk: list[tuple[str, list[str]]],
+) -> None:
+    con.execute("CREATE OR REPLACE TEMP TABLE genre_album_batch (rg UUID, genres VARCHAR[])")
+    con.executemany("INSERT INTO genre_album_batch VALUES (?, ?)", chunk)
+    rows = con.execute("""
+        SELECT d.rg::VARCHAR, d.doc, b.genres
+        FROM album_docs d
+        JOIN genre_album_batch b ON b.rg = d.rg
+    """).fetchall()
+    updates = []
+    for rg, doc_str, next_genres in rows:
+        doc = json.loads(doc_str)
+        doc["genres"] = list(next_genres)
+        updates.append((rg, json.dumps(doc, separators=(",", ":"), ensure_ascii=False)))
+    con.execute("DROP TABLE IF EXISTS genre_album_batch")
+    if not updates:
+        return
+    con.execute("CREATE OR REPLACE TEMP TABLE genre_album_updates (rg UUID, doc VARCHAR)")
+    con.executemany("INSERT INTO genre_album_updates VALUES (?, ?)", updates)
+    con.execute("""
+        UPDATE album_docs
+        SET doc = u.doc, dirty = true
+        FROM genre_album_updates u
+        WHERE album_docs.rg = u.rg
+    """)
+    con.execute("DROP TABLE IF EXISTS genre_album_updates")
+
+
 def sync_entity_genres(
     con: duckdb.DuckDBPyConnection,
     artist_counts_path: Path,
     rg_counts_path: Path,
+    dry_run: bool = False,
 ) -> dict[str, int]:
+    artists_changed = 0
     _load_ranked_genre_table(con, "incoming_artist_genres", artist_counts_path)
+    try:
+        for bucket in HEX_BUCKETS:
+            pending: list[tuple[str, list[str]]] = []
+            cursor = con.execute(
+                """
+                SELECT c.id::VARCHAR, coalesce(c.genres, []::VARCHAR[]), coalesce(g.genres, []::VARCHAR[])
+                FROM core c
+                LEFT JOIN incoming_artist_genres g ON g.entity = c.id
+                WHERE left(c.id::VARCHAR, 1) = ?
+                  AND coalesce(c.genres, []::VARCHAR[]) IS DISTINCT FROM coalesce(g.genres, []::VARCHAR[])
+                """,
+                [bucket],
+            )
+            while rows := cursor.fetchmany(10_000):
+                for mbid, current, incoming in rows:
+                    next_genres = format_genres(incoming)
+                    if next_genres != list(current or ()):
+                        pending.append((mbid, next_genres))
+            artists_changed += len(pending)
+            if not dry_run:
+                for start in range(0, len(pending), SYNC_CHUNK):
+                    _apply_artist_genre_chunk(con, pending[start : start + SYNC_CHUNK])
+    finally:
+        con.execute("DROP TABLE IF EXISTS incoming_artist_genres")
+
+    albums_changed = 0
     _load_ranked_genre_table(con, "incoming_rg_genres", rg_counts_path)
+    try:
+        for bucket in HEX_BUCKETS:
+            pending = []
+            cursor = con.execute(
+                """
+                SELECT
+                    d.rg::VARCHAR,
+                    CASE
+                        WHEN json_type(json_extract(d.doc, '$.genres')) = 'ARRAY'
+                        THEN json_extract(d.doc, '$.genres')::VARCHAR[]
+                        ELSE []::VARCHAR[]
+                    END,
+                    coalesce(g.genres, []::VARCHAR[])
+                FROM album_docs d
+                LEFT JOIN incoming_rg_genres g ON g.entity = d.rg
+                WHERE left(d.rg::VARCHAR, 1) = ?
+                  AND (
+                      CASE
+                          WHEN json_type(json_extract(d.doc, '$.genres')) = 'ARRAY'
+                          THEN json_extract(d.doc, '$.genres')::VARCHAR[]
+                          ELSE []::VARCHAR[]
+                      END
+                  ) IS DISTINCT FROM coalesce(g.genres, []::VARCHAR[])
+                """,
+                [bucket],
+            )
+            while rows := cursor.fetchmany(10_000):
+                for rg, current, incoming in rows:
+                    next_genres = format_genres(incoming)
+                    if next_genres != list(current or ()):
+                        pending.append((rg, next_genres))
+            albums_changed += len(pending)
+            if not dry_run:
+                for start in range(0, len(pending), SYNC_CHUNK):
+                    _apply_album_genre_chunk(con, pending[start : start + SYNC_CHUNK])
+    finally:
+        con.execute("DROP TABLE IF EXISTS incoming_rg_genres")
 
-    artist_updates: list[tuple[str, list[str], str]] = []
-    artist_cursor = con.execute("""
-        SELECT c.id::VARCHAR, c.doc, coalesce(c.genres, []::VARCHAR[]), coalesce(g.genres, []::VARCHAR[])
-        FROM core c
-        LEFT JOIN incoming_artist_genres g ON g.entity = c.id
-        WHERE coalesce(c.genres, []::VARCHAR[]) IS DISTINCT FROM coalesce(g.genres, []::VARCHAR[])
-    """)
-    while rows := artist_cursor.fetchmany(10_000):
-        for mbid, doc_str, current, incoming in rows:
-            next_genres = format_genres(incoming)
-            if next_genres == list(current or ()):
-                continue
-            doc = json.loads(doc_str)
-            doc["genres"] = next_genres
-            artist_updates.append((mbid, next_genres, json.dumps(doc, separators=(",", ":"), ensure_ascii=False)))
-
-    if artist_updates:
-        con.execute("CREATE OR REPLACE TEMP TABLE genre_artist_updates (id UUID, genres VARCHAR[], doc VARCHAR)")
-        con.executemany("INSERT INTO genre_artist_updates VALUES (?, ?, ?)", artist_updates)
-        con.execute("""
-            UPDATE core
-            SET genres = u.genres, doc = u.doc
-            FROM genre_artist_updates u
-            WHERE core.id = u.id
-        """)
-
-    album_updates: list[tuple[str, str]] = []
-    album_cursor = con.execute("""
-        SELECT
-            d.rg::VARCHAR,
-            d.doc,
-            CASE
-                WHEN json_type(json_extract(d.doc, '$.genres')) = 'ARRAY'
-                THEN json_extract(d.doc, '$.genres')::VARCHAR[]
-                ELSE []::VARCHAR[]
-            END,
-            coalesce(g.genres, []::VARCHAR[])
-        FROM album_docs d
-        LEFT JOIN incoming_rg_genres g ON g.entity = d.rg
-        WHERE (
-            CASE
-                WHEN json_type(json_extract(d.doc, '$.genres')) = 'ARRAY'
-                THEN json_extract(d.doc, '$.genres')::VARCHAR[]
-                ELSE []::VARCHAR[]
-            END
-        ) IS DISTINCT FROM coalesce(g.genres, []::VARCHAR[])
-    """)
-    while rows := album_cursor.fetchmany(10_000):
-        for rg, doc_str, current, incoming in rows:
-            next_genres = format_genres(incoming)
-            if next_genres == list(current or ()):
-                continue
-            doc = json.loads(doc_str)
-            doc["genres"] = next_genres
-            album_updates.append((rg, json.dumps(doc, separators=(",", ":"), ensure_ascii=False)))
-
-    if album_updates:
-        con.execute("CREATE OR REPLACE TEMP TABLE genre_album_updates (rg UUID, doc VARCHAR)")
-        con.executemany("INSERT INTO genre_album_updates VALUES (?, ?)", album_updates)
-        con.execute("""
-            UPDATE album_docs
-            SET doc = u.doc, dirty = true
-            FROM genre_album_updates u
-            WHERE album_docs.rg = u.rg
-        """)
-
-    return {"artists": len(artist_updates), "albums": len(album_updates)}
+    return {"artists": artists_changed, "albums": albums_changed}
 
 
 def genre_artists(

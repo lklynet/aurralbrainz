@@ -1137,11 +1137,7 @@ def sync_genres(dry_run: bool = False) -> dict[str, int]:
     rg_counts_path = asyncio.run(export_release_group_genres(work / "genres"))
     con = connect()
     try:
-        if dry_run:
-            con.begin()
-        result = sync_entity_genres(con, counts_path, rg_counts_path)
-        if dry_run:
-            con.rollback()
+        result = sync_entity_genres(con, counts_path, rg_counts_path, dry_run=dry_run)
         log(f"sync-genres: {result['artists']} artists, {result['albums']} albums changed{' (dry run)' if dry_run else ''}")
         return result
     finally:
@@ -1175,6 +1171,8 @@ def backfill_genre_lookup(dry_run: bool = False) -> int:
             write_docs_delta(delta_path, [], [], genres=batch)
             push_delta("docs", delta_path)
             delta_path.unlink()
+            if chunk_idx % 10 == 0:
+                log(f"backfill-genre-lookup: {total} entries pushed")
         batch.clear()
 
     try:
@@ -1186,23 +1184,28 @@ def backfill_genre_lookup(dry_run: bool = False) -> int:
                 total += 1
                 if len(batch) >= 50_000:
                     flush_batch()
-        album_cursor = con.execute("""
-            SELECT
-                rg::VARCHAR,
-                CASE
-                    WHEN json_type(json_extract(doc, '$.genres')) = 'ARRAY'
-                    THEN json_extract(doc, '$.genres')::VARCHAR[]
-                    ELSE []::VARCHAR[]
-                END
-            FROM album_docs
-        """)
-        while rows := album_cursor.fetchmany(25_000):
-            for rg, genres_val in rows:
-                encoded = json.dumps(format_genres(genres_val), separators=(",", ":"), ensure_ascii=False)
-                batch.append((f"{VERSION}/album/{rg}", encoded))
-                total += 1
-                if len(batch) >= 50_000:
-                    flush_batch()
+        for bucket in "0123456789abcdef":
+            album_cursor = con.execute(
+                """
+                SELECT
+                    rg::VARCHAR,
+                    CASE
+                        WHEN json_type(json_extract(doc, '$.genres')) = 'ARRAY'
+                        THEN json_extract(doc, '$.genres')::VARCHAR[]
+                        ELSE []::VARCHAR[]
+                    END
+                FROM album_docs
+                WHERE left(rg::VARCHAR, 1) = ?
+                """,
+                [bucket],
+            )
+            while rows := album_cursor.fetchmany(25_000):
+                for rg, genres_val in rows:
+                    encoded = json.dumps(format_genres(genres_val), separators=(",", ":"), ensure_ascii=False)
+                    batch.append((f"{VERSION}/album/{rg}", encoded))
+                    total += 1
+                    if len(batch) >= 50_000:
+                        flush_batch()
         flush_batch()
         log(f"backfill-genre-lookup: {total} entries{' (dry run)' if dry_run else ''}")
         return total

@@ -327,6 +327,13 @@ class GenresTest(unittest.TestCase):
             writer.writerow([rg1, "Children's Music", 12])
             writer.writerow([rg1, "Pop", 4])
 
+        preview = genres.sync_entity_genres(self.con, artist_csv, rg_csv, dry_run=True)
+        self.assertEqual(preview, {"artists": 2, "albums": 2})
+        self.assertEqual(
+            self.con.execute("SELECT dirty FROM album_docs WHERE rg = ?", [rg1]).fetchone()[0],
+            False,
+        )
+
         result = genres.sync_entity_genres(self.con, artist_csv, rg_csv)
         self.assertEqual(result, {"artists": 2, "albums": 2})
 
