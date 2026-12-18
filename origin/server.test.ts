@@ -674,3 +674,88 @@ it("serves diffused audio hints by recording MBID and rejects empty snapshots", 
   assert.ok(Math.abs(hint.instrumental - 0.902) < 0.01);
   assert.equal(hint.confidence, 1);
 });
+
+it("serves batch /v1/genre-lookup from docs fallback and genres table with aliases and clean casing", async () => {
+  const { dir, baseUrl } = await createTestEnv(10);
+  const album1 = "11111111-1111-4111-8111-111111111111";
+  const albumEmpty = "22222222-2222-4222-8222-222222222222";
+  const albumAlias = "33333333-3333-4333-8333-333333333333";
+  const artist1 = "44444444-4444-4444-8444-444444444444";
+  const unknown = "99999999-9999-4999-8999-999999999999";
+
+  // Seed docs without a genres table yet (Day-0 fallback path).
+  const docsDelta = join(dir, "genre-docs.sqlite");
+  const dd = new DatabaseSync(docsDelta);
+  dd.exec(`
+    CREATE TABLE docs (key TEXT PRIMARY KEY, body BLOB NOT NULL, codec INTEGER NOT NULL, etag TEXT NOT NULL);
+    CREATE TABLE aliases (alias TEXT PRIMARY KEY, target TEXT NOT NULL);
+  `);
+  dd.prepare("INSERT INTO docs VALUES (?, ?, 0, 'e1')").run(
+    `v1/album/${album1}`,
+    Buffer.from(JSON.stringify({ id: album1, genres: ["rock", "Children'S Music", "edm", "kayōkyoku"] })),
+  );
+  dd.prepare("INSERT INTO docs VALUES (?, ?, 0, 'e2')").run(
+    `v1/album/${albumEmpty}`,
+    Buffer.from(JSON.stringify({ id: albumEmpty, genres: [] })),
+  );
+  dd.prepare("INSERT INTO docs VALUES (?, ?, 0, 'e3')").run(
+    `v1/artist/${artist1}`,
+    Buffer.from(JSON.stringify({ id: artist1, genres: ["uk garage", "r&b", "hi-nrg", "black 'n' roll"] })),
+  );
+  dd.prepare("INSERT INTO aliases VALUES (?, ?)").run(`v1/album/${albumAlias}`, `v1/album/${album1}`);
+  dd.close();
+  applyDeltaFile(dir, "docs", docsDelta, 0);
+
+  const emptyRes = await fetch(`${baseUrl}/v1/genre-lookup?albums=not-a-uuid`);
+  assert.equal(emptyRes.status, 200);
+  assert.equal(emptyRes.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await emptyRes.json(), { albums: {}, artists: {} });
+
+  const fallbackRes = await fetch(
+    `${baseUrl}/v1/genre-lookup?albums=${album1},${albumEmpty},${albumAlias},${unknown}&artists=${artist1},${unknown}`,
+  );
+  assert.equal(fallbackRes.status, 200);
+  assert.match(fallbackRes.headers.get("cache-control") ?? "", /max-age=86400/);
+  assert.deepEqual(await fallbackRes.json(), {
+    albums: {
+      [album1]: ["Rock", "Children's Music", "EDM", "Kayōkyoku"],
+      [albumEmpty]: [],
+      [albumAlias]: ["Rock", "Children's Music", "EDM", "Kayōkyoku"],
+    },
+    artists: {
+      [artist1]: ["UK Garage", "R&B", "Hi-NRG", "Black 'n' Roll"],
+    },
+  });
+
+  // Now push a compact genres table delta and verify fast-path updates without rewriting full docs.
+  const genreDelta = join(dir, "genre-table.sqlite");
+  const gd = new DatabaseSync(genreDelta);
+  gd.exec("CREATE TABLE genres (key TEXT PRIMARY KEY, genres TEXT NOT NULL)");
+  gd.prepare("INSERT INTO genres VALUES (?, ?)").run(
+    `v1/album/${album1}`,
+    JSON.stringify(["Post-Punk", "Indie Rock"]),
+  );
+  gd.prepare("INSERT INTO genres VALUES (?, ?)").run(`v1/album/${albumEmpty}`, "[]");
+  gd.prepare("INSERT INTO genres VALUES (?, ?)").run(
+    `v1/artist/${artist1}`,
+    JSON.stringify(["AOR", "IDM", "Funk de BH"]),
+  );
+  gd.close();
+  const applied = applyDeltaFile(dir, "docs", genreDelta, 0);
+  assert.equal(applied.genres, 3);
+
+  const tableRes = await fetch(
+    `${baseUrl}/v1/genre-lookup?albums=${album1},${albumEmpty},${albumAlias},${unknown}&artists=${artist1}`,
+  );
+  assert.equal(tableRes.status, 200);
+  assert.deepEqual(await tableRes.json(), {
+    albums: {
+      [album1]: ["Post-Punk", "Indie Rock"],
+      [albumEmpty]: [],
+      [albumAlias]: ["Post-Punk", "Indie Rock"],
+    },
+    artists: {
+      [artist1]: ["AOR", "IDM", "Funk de BH"],
+    },
+  });
+});

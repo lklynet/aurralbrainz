@@ -54,6 +54,8 @@ prepare_build() {
   "$PY" "$REPO/aurral_data/export.py" label since "$since" > exports/labels.jsonl
   STEP="ingest"
   "$PY" "$REPO/aurral_data/build.py" ingest exports/artists.jsonl exports/albums.jsonl exports/labels.jsonl
+  STEP="sync_genres"
+  "$PY" "$REPO/aurral_data/build.py" sync-genres
   STEP="wikidata_images"
   "$PY" "$REPO/aurral_data/wikidata_images.py"
   month=$(date -u +%Y-%m)
@@ -94,7 +96,7 @@ fi
 STEP="artists"
 UPLOAD_LIMIT=${ARTIST_UPLOAD_LIMIT:-${UPLOAD_LIMIT:-250000}} "$PY" "$REPO/aurral_data/build.py" artists
 STEP="genres"
-"$PY" "$REPO/aurral_data/build.py" genres
+"$PY" "$REPO/aurral_data/build.py" genres --reuse-exports
 STEP="fresh"
 "$PY" "$REPO/aurral_data/build.py" fresh
 STEP="pool_stats"
